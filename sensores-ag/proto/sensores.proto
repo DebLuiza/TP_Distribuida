@@ -1,0 +1,60 @@
+// Contrato gRPC entre os nós do AG distribuído / rede de sensores.
+// Toda mensagem carrega id_no (remetente) e ts_lamport (relógio lógico no envio).
+syntax = "proto3";
+
+package sensores;
+
+service NoService {
+  rpc EnviarLeitura(Leitura) returns (Ack);
+  rpc Heartbeat(HeartbeatMsg) returns (Ack);
+  rpc Migrar(Populacao) returns (Populacao);
+  rpc Eleicao(EleicaoMsg) returns (EleicaoResp);
+  rpc Coordenador(CoordenadorMsg) returns (Ack);
+}
+
+message Leitura {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+  double valor = 3;
+}
+
+message Ack {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+  bool ok = 3;
+  // -1 se o receptor não conhece líder
+  int32 lider = 4;
+}
+
+message HeartbeatMsg {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+}
+
+message Individuo {
+  repeated double genes = 1;
+  double fitness = 2;
+}
+
+message Populacao {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+  int32 geracao = 3;
+  repeated Individuo individuos = 4;
+}
+
+message EleicaoMsg {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+}
+
+message EleicaoResp {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+  bool ok = 3;
+}
+
+message CoordenadorMsg {
+  int32 id_no = 1;
+  int64 ts_lamport = 2;
+}

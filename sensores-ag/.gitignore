@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+# stubs gerados pelo grpcio-tools
+src/sensores_pb2.py
+src/sensores_pb2_grpc.py
+src/sensores_pb2.pyi
+resultados/
