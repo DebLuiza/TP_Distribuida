@@ -8,3 +8,5 @@ src/sensores_pb2.py
 src/sensores_pb2_grpc.py
 src/sensores_pb2.pyi
 resultados/
+
+/file.pdf
