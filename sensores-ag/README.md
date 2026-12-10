@@ -52,29 +52,55 @@ python -m pytest -q
 
 ## Análise de desempenho (Entrega 2)
 
-O benchmark inicia os nós como processos locais, aguarda a eleição, executa o mesmo número de gerações com sementes controladas e encerra todos os processos ao final de cada repetição. Para executar cinco repetições com 1, 2 e 3 nós:
+O benchmark executa cada nó como um processo local, espera a eleição e usa as mesmas sementes e o mesmo número de gerações em todos os cenários. Ele compara 1, 2 e 3 nós; a execução com 1 nó é a linha de base em uma única máquina. Comando do experimento registrado em `evidencias/benchmark/`:
 
 ```bash
-python src/benchmark.py --nos 1,2,3 --repeticoes 5 --geracoes 200 --semente 42 --saida benchmark_resultados/experimento-01
+python src/benchmark.py --nos 1,2,3 --repeticoes 10 --geracoes 200 --semente 42 --fitness-alvo 0.82 --tempo-comum 1.5 --saida benchmark_resultados/experimento-final
 ```
 
-As portas começam em 50051. Se elas já estiverem ocupadas, escolha outra faixa com `--porta-base 55051`. O timeout padrão de cada repetição é 120 segundos e pode ser alterado com `--timeout`.
-
-Cada execução fica isolada em `benchmark_resultados/experimento-01/nos-<N>/repeticao-<R>/`, incluindo um log e o resultado final de cada nó. Use um diretório novo para cada experimento: por segurança, o programa recusa uma saída não vazia em vez de apagar evidências anteriores. O diretório raiz contém:
-
-- `execucoes.csv`: duração, fitness, semente, gerações e estado de cada repetição;
-- `resumo.csv` e `resumo.json`: média e desvio padrão por número de nós;
-- `desempenho.png`: duração fim a fim e fitness médio para 1, 2 e 3 nós.
-
-Para uma verificação rápida antes do experimento completo:
+Se as portas a partir de 50051 estiverem ocupadas, use `--porta-base 55051`. O timeout de cada repetição é 120 s (`--timeout`). Para um teste rápido antes do experimento completo:
 
 ```bash
 python src/benchmark.py --nos 1 --repeticoes 1 --geracoes 20 --porta-base 55051 --timeout 30 --saida benchmark_resultados/smoke
 ```
 
-### Como interpretar a comparação
+### Métricas
 
-A execução com um nó é a linha de base em uma única máquina. O tempo medido é fim a fim e inclui eleição, comunicação e execução do AG. Como cada nó mantém uma população completa, adicionar nós aumenta também o total de avaliações realizadas. Portanto, o gráfico não deve ser descrito como *speedup* linear: a análise principal compara o custo adicional da distribuição e a qualidade da melhor solução encontrada para o mesmo número de gerações. Para o relatório, informe processador, memória, sistema operacional, parâmetros e número de repetições da máquina usada.
+- **Duração fim a fim:** do início dos processos até todos os nós concluírem, incluindo cerca de 1 s de eleição inicial. Medida com `time.perf_counter`, porque `time.monotonic` no Windows tem resolução de ~15,6 ms.
+- **Melhor fitness final:** maior fitness entre as ilhas ao fim das gerações.
+- **Fitness no mesmo tempo:** maior fitness entre as ilhas até o corte `--tempo-comum`, contado desde o início do cenário. Sem a opção, o corte é a menor duração válida; isso cai no fim de todas as execuções e não diferencia os cenários, por isso o corte deve ficar dentro da janela de evolução (veja `curvas.png`).
+- **Tempo até o fitness-alvo:** primeiro instante em que alguma ilha atinge `--fitness-alvo`. A média considera só as repetições que atingiram o alvo; `execucoes_com_alvo` informa quantas foram.
+- **Avaliações de fitness:** todas as chamadas da função fitness, incluindo a reavaliação dos indivíduos migrados.
+- **Overhead de comunicação:** tentativas e falhas de RPC, bytes protobuf enviados/recebidos (payload serializado, sem framing do transporte) e tempo acumulado dentro das chamadas. O tempo acumulado soma chamadas concorrentes de vários nós.
+
+### Artefatos
+
+Cada repetição fica isolada em `benchmark_resultados/<experimento>/nos-<N>/repeticao-<R>/`, com logs dos nós, curva por geração e métricas por nó. Use um diretório novo a cada experimento: o programa recusa saídas não vazias para não apagar resultados anteriores. A raiz do experimento contém:
+
+- `execucoes.csv`: uma linha por repetição;
+- `resumo.csv` e `resumo.json`: médias e desvios-padrão amostrais por número de nós;
+- `desempenho.png`: duração, fitness final, fitness no tempo comum, tempo até o alvo, avaliações e tempo de RPC;
+- `curvas.png`: melhor fitness médio ao longo do tempo para cada número de nós.
+
+`benchmark_resultados/` não é versionado; os arquivos agregados do experimento final foram copiados para `evidencias/benchmark/`.
+
+### Resultados obtidos
+
+AMD Ryzen 7 5700X3D (8 núcleos/16 threads), 32 GB de RAM, Windows 11, Python 3.12.10, todos os nós em localhost. 10 repetições por cenário (sementes 42 a 51), 200 gerações, população de 50 por ilha, alvo 0,82 e corte comum de 1,5 s. Média ± desvio-padrão:
+
+| Nós | Duração (s) | Fitness final | Fitness em 1,5 s | Atingiram 0,82 | Avaliações | RPCs | Bytes (env.+rec.) | Tempo em RPC (s) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2,677 ± 0,035 | 0,798 ± 0,044 | 0,756 ± 0,038 | 3/10 | 9.750 | 0 | 0 | 0,000 |
+| 2 | 2,704 ± 0,021 | 0,807 ± 0,034 | 0,771 ± 0,018 | 3/10 | 19.500 | 24 | 35.284 | 0,217 |
+| 3 | 2,741 ± 0,013 | 0,819 ± 0,033 | 0,780 ± 0,025 | 5/10 | 29.250 | 50 | 70.567 | 0,367 |
+
+Nenhuma RPC falhou. Leitura dos resultados:
+
+- O fitness final e o fitness em 1,5 s crescem com o número de nós, mas as diferenças ficam dentro de um desvio-padrão; com 10 repetições, é uma tendência, não um ganho estatisticamente comprovado.
+- A duração cresce cerca de 2,4% de 1 para 3 nós. Esse é o custo da distribuição em localhost: três processos, migrações a cada 10 gerações e coleta final.
+- O sistema não é *speedup* de uma mesma carga: cada ilha roda uma população completa, então 3 nós fazem 3 vezes mais avaliações no mesmo tempo. O ganho buscado é qualidade da solução no mesmo tempo de parede.
+- Cerca de 1 s de cada execução é a espera pela eleição; a evolução ocorre entre ~1,3 s e ~2 s e o fitness estabiliza depois disso (`curvas.png`).
+- Os números valem para uma única máquina. Em duas máquinas, a latência real da rede deve aumentar o tempo em RPC.
 
 ## Execução: 3 nós em localhost (portas 50051–50053)
 
