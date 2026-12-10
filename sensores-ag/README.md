@@ -1,6 +1,6 @@
 # sensores-ag — AG distribuído em ilhas para posicionamento de sensores
 
-Trabalho prático de Computação Distribuída (Entrega 1).
+Trabalho prático de Computação Distribuída (Entregas 1 e 2).
 
 Cada nó roda um Algoritmo Genético (modelo de ilhas) que posiciona 10 sensores em uma área 100x100, e ao mesmo tempo funciona como um sensor que envia leituras simuladas ao líder. O líder é eleito pelo algoritmo **Bully**. Ele consolida as migrações, guarda o melhor indivíduo global e registra as leituras ordenadas pelo **relógio de Lamport**. Toda a comunicação usa **gRPC**.
 
@@ -17,7 +17,8 @@ sensores-ag/
   src/cliente.py         chamadas gRPC com timeout de 2 s e retry com backoff
   src/config.py          parâmetros do problema, do AG e do sistema
   src/plot.py            desenha a melhor solução em resultados/solucao.png
-  tests/                 testes de fitness, Lamport e AG (pytest)
+  src/benchmark.py       compara execuções locais com 1, 2 e 3 nós
+  tests/                 testes de fitness, Lamport, AG, nós e benchmark (pytest)
 ```
 
 ## Instalação
@@ -48,6 +49,32 @@ Isso gera `src/sensores_pb2.py` e `src/sensores_pb2_grpc.py`. Se você esquecer 
 ```bash
 python -m pytest -q
 ```
+
+## Análise de desempenho (Entrega 2)
+
+O benchmark inicia os nós como processos locais, aguarda a eleição, executa o mesmo número de gerações com sementes controladas e encerra todos os processos ao final de cada repetição. Para executar cinco repetições com 1, 2 e 3 nós:
+
+```bash
+python src/benchmark.py --nos 1,2,3 --repeticoes 5 --geracoes 200 --semente 42 --saida resultados/benchmark
+```
+
+As portas começam em 50051. Se elas já estiverem ocupadas, escolha outra faixa com `--porta-base 55051`. O timeout padrão de cada repetição é 120 segundos e pode ser alterado com `--timeout`.
+
+Cada execução fica isolada em `resultados/benchmark/nos-<N>/repeticao-<R>/`, incluindo um log por nó e os resultados produzidos pelo líder. O diretório raiz contém:
+
+- `execucoes.csv`: duração, fitness, semente, gerações e estado de cada repetição;
+- `resumo.csv` e `resumo.json`: média e desvio padrão por número de nós;
+- `desempenho.png`: duração fim a fim e fitness médio para 1, 2 e 3 nós.
+
+Para uma verificação rápida antes do experimento completo:
+
+```bash
+python src/benchmark.py --nos 1 --repeticoes 1 --geracoes 20 --porta-base 55051 --timeout 30 --saida resultados/benchmark-smoke
+```
+
+### Como interpretar a comparação
+
+A execução com um nó é a linha de base em uma única máquina. O tempo medido é fim a fim e inclui eleição, comunicação e execução do AG. Como cada nó mantém uma população completa, adicionar nós aumenta também o total de avaliações realizadas. Portanto, o gráfico não deve ser descrito como *speedup* linear: a análise principal compara o custo adicional da distribuição e a qualidade da melhor solução encontrada para o mesmo número de gerações. Para o relatório, informe processador, memória, sistema operacional, parâmetros e número de repetições da máquina usada.
 
 ## Execução: 3 nós em localhost (portas 50051–50053)
 
