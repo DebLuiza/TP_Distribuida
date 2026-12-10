@@ -18,6 +18,7 @@ from benchmark import (
     ler_argumentos,
     montar_comando_no,
     montar_peers,
+    curva_media,
     resumir_execucoes,
     salvar_resumos,
 )
@@ -464,6 +465,7 @@ def test_executar_benchmark_percorre_cenarios_e_gera_artefatos(tmp_path):
     assert (tmp_path / "resumo.csv").exists()
     assert (tmp_path / "resumo.json").exists()
     assert (tmp_path / "desempenho.png").stat().st_size > 0
+    assert (tmp_path / "curvas.png").stat().st_size > 0
 
 
 def test_executar_benchmark_recusa_destino_nao_vazio_sem_apagar_evidencias(tmp_path):
@@ -521,3 +523,57 @@ def test_executar_cenario_descarta_fitness_quando_metricas_nao_chegam(tmp_path):
 
     assert resultado["status"] == "timeout"
     assert resultado["melhor_fitness"] is None
+
+
+def test_ler_argumentos_aceita_tempo_comum_opcional(tmp_path):
+    assert ler_argumentos(["--saida", str(tmp_path)]).tempo_comum is None
+    argumentos = ler_argumentos(["--saida", str(tmp_path), "--tempo-comum", "1.5"])
+    assert argumentos.tempo_comum == 1.5
+
+
+def escrever_curva(resultados, id_no, pontos):
+    resultados.mkdir(parents=True, exist_ok=True)
+    linhas = ["geracao,tempo_s,melhor_fitness,avaliacoes"]
+    linhas += [f"{g},{tempo},{fitness},{g * 50}" for g, (tempo, fitness) in enumerate(pontos)]
+    (resultados / f"benchmark_curva_no_{id_no}.csv").write_text(
+        "\n".join(linhas) + "\n", encoding="utf-8")
+
+
+def diretorio_resultados(destino, nos, repeticao):
+    return destino / f"nos-{nos}" / f"repeticao-{repeticao:02d}" / "resultados"
+
+
+def test_executar_benchmark_usa_tempo_comum_informado(tmp_path):
+    argumentos = ler_argumentos([
+        "--nos", "1", "--repeticoes", "1", "--saida", str(tmp_path),
+        "--tempo-comum", "0.5",
+    ])
+
+    def executor(configuracao):
+        escrever_curva(diretorio_resultados(tmp_path, 1, 1), 1, [(0.2, 0.6), (0.8, 0.9)])
+        return {
+            "nos": 1, "repeticao": 1, "semente": 42, "geracoes": 200,
+            "duracao_s": 1.0, "melhor_fitness": 0.9, "status": "ok", "erro": "",
+        }
+
+    linha, = executar_benchmark(argumentos, executor=executor)
+
+    assert linha["tempo_comum_s"] == 0.5
+    assert linha["fitness_tempo_comum"] == pytest.approx(0.6)
+
+
+def test_curva_media_combina_ilhas_e_repeticoes(tmp_path):
+    escrever_curva(diretorio_resultados(tmp_path, 2, 1), 1, [(0.1, 0.5), (0.3, 0.7)])
+    escrever_curva(diretorio_resultados(tmp_path, 2, 1), 2, [(0.2, 0.6)])
+    escrever_curva(diretorio_resultados(tmp_path, 2, 2), 1, [(0.1, 0.4)])
+    escrever_curva(diretorio_resultados(tmp_path, 2, 2), 2, [(0.1, 0.8)])
+    linhas = [
+        {"nos": 2, "repeticao": 1, "status": "ok"},
+        {"nos": 2, "repeticao": 2, "status": "ok"},
+        {"nos": 2, "repeticao": 3, "status": "timeout"},
+    ]
+
+    curvas = curva_media(tmp_path, linhas, [0.05, 0.15, 0.25, 0.35])
+
+    assert curvas[2][0] is None
+    assert curvas[2][1:] == pytest.approx([0.65, 0.7, 0.75])

@@ -281,6 +281,79 @@ def _fitness_ate_tempo(diretorio: Path, numero_nos: int, tempo_comum_s: float):
     return max(melhores) if melhores else None
 
 
+def _ler_curva(caminho: Path) -> list[tuple[float, float]]:
+    with caminho.open(encoding="utf-8", newline="") as arquivo:
+        return sorted((float(linha["tempo_s"]), float(linha["melhor_fitness"]))
+                      for linha in csv.DictReader(arquivo))
+
+
+def _melhor_ate(pontos: list[tuple[float, float]], instante: float):
+    valores = [fitness for tempo, fitness in pontos if tempo <= instante]
+    return max(valores) if valores else None
+
+
+def curva_media(destino: Path, linhas: list[dict], tempos: list[float]) -> dict:
+    """Média, entre repetições válidas, do melhor fitness de todas as ilhas até cada instante.
+
+    Um instante só recebe valor quando todas as repetições já registraram algum ponto,
+    para que a média não misture amostras de tamanhos diferentes.
+    """
+    curvas = {}
+    grupos = defaultdict(list)
+    for linha in linhas:
+        if linha["status"] == "ok":
+            grupos[int(linha["nos"])].append(int(linha["repeticao"]))
+    for numero_nos, repeticoes in sorted(grupos.items()):
+        execucoes = []
+        for repeticao in repeticoes:
+            diretorio = (Path(destino) / f"nos-{numero_nos}"
+                         / f"repeticao-{repeticao:02d}" / "resultados")
+            pontos = []
+            for id_no in range(1, numero_nos + 1):
+                caminho = diretorio / f"benchmark_curva_no_{id_no}.csv"
+                if caminho.exists():
+                    pontos.extend(_ler_curva(caminho))
+            execucoes.append(pontos)
+        medias = []
+        for instante in tempos:
+            valores = [_melhor_ate(pontos, instante) for pontos in execucoes]
+            medias.append(None if any(valor is None for valor in valores)
+                          else statistics.mean(valores))
+        curvas[numero_nos] = medias
+    return curvas
+
+
+def gerar_grafico_curvas(curvas: dict, tempos: list[float], destino: Path,
+                         tempo_comum_s=None) -> None:
+    """Desenha o melhor fitness médio ao longo do tempo para cada número de nós."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figura, eixo = plt.subplots(figsize=(7, 4))
+    for numero_nos, medias in sorted(curvas.items()):
+        pares = [(t, m) for t, m in zip(tempos, medias) if m is not None]
+        if pares:
+            eixo.plot([t for t, _ in pares], [m for _, m in pares],
+                      label=f"{numero_nos} nó(s)")
+    if tempo_comum_s is not None:
+        eixo.axvline(tempo_comum_s, color="gray", linestyle="--", linewidth=1,
+                     label=f"corte comum ({tempo_comum_s:g} s)")
+    if not curvas:
+        eixo.text(0.5, 0.5, "Sem execuções válidas", ha="center", va="center",
+                  transform=eixo.transAxes)
+    eixo.set(title="Melhor fitness ao longo do tempo (média das repetições)",
+             xlabel="Tempo desde o início do cenário (s)", ylabel="Fitness")
+    eixo.grid(alpha=0.3)
+    if eixo.get_legend_handles_labels()[0]:
+        eixo.legend()
+    figura.tight_layout()
+    destino = Path(destino)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    figura.savefig(destino, dpi=150)
+    plt.close(figura)
+
+
 def _metricas_vazias() -> dict:
     return {
         "fitness_tempo_comum": None,
@@ -459,8 +532,8 @@ def gerar_grafico(resumo: list[dict], destino: Path) -> None:
         )
         series = (
             ("fitness_tempo_comum_medio", "fitness_tempo_comum_desvio", "Fitness no tempo comum", "Fitness"),
-            ("tempo_alvo_medio_s", "tempo_alvo_desvio_s", "Tempo ate o alvo", "Segundos"),
-            ("avaliacoes_media", "avaliacoes_desvio", "Avaliacoes de fitness", "Avaliacoes"),
+            ("tempo_alvo_medio_s", "tempo_alvo_desvio_s", "Tempo até o alvo", "Segundos"),
+            ("avaliacoes_media", "avaliacoes_desvio", "Avaliações de fitness", "Avaliações"),
             ("rpc_tempo_acumulado_medio_s", None, "Tempo acumulado em RPC", "Segundos"),
         )
         for eixo, (campo, campo_desvio, titulo, unidade) in zip(eixos[2:], series):
@@ -475,7 +548,7 @@ def gerar_grafico(resumo: list[dict], destino: Path) -> None:
                     marker="o",
                     capsize=4,
                 )
-            eixo.set(title=titulo, xlabel="Numero de nos", ylabel=unidade)
+            eixo.set(title=titulo, xlabel="Número de nós", ylabel=unidade)
     else:
         for eixo in eixos:
             eixo.text(0.5, 0.5, "Sem execuções válidas", ha="center", va="center")
@@ -512,6 +585,9 @@ def ler_argumentos(argv=None):
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--saida", type=Path, default=Path("benchmark_resultados"))
     parser.add_argument("--atraso", type=float, default=0.0)
+    parser.add_argument("--tempo-comum", type=float, default=None,
+                        help="corte, em segundos desde o início do cenário, para comparar "
+                             "o fitness no mesmo tempo (padrão: menor duração válida)")
     parser.add_argument("--fitness-alvo", type=float, default=0.8,
                         help="fitness-alvo comum para medir tempo até alcançá-lo")
     return parser.parse_args(argv)
@@ -547,7 +623,9 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
             )
     duracoes_validas = [linha["duracao_s"] for linha in linhas
                         if linha["status"] == "ok"]
-    tempo_comum_s = min(duracoes_validas) if duracoes_validas else None
+    tempo_comum_s = getattr(argumentos, "tempo_comum", None)
+    if tempo_comum_s is None and duracoes_validas:
+        tempo_comum_s = min(duracoes_validas)
     for linha in linhas:
         if linha["status"] != "ok" or tempo_comum_s is None:
             continue
@@ -560,6 +638,10 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
     salvar_resumos(linhas, destino)
     resumo = resumir_execucoes(linhas)
     gerar_grafico(resumo, destino / "desempenho.png")
+    duracao_maxima = max(duracoes_validas, default=0.0)
+    tempos = [duracao_maxima * passo / 200 for passo in range(201)]
+    gerar_grafico_curvas(curva_media(destino, linhas, tempos), tempos,
+                         destino / "curvas.png", tempo_comum_s)
     return linhas
 
 
