@@ -21,6 +21,19 @@ from eleicao import Bully
 from lamport import Registrador, RelogioLamport
 
 
+def aguardar_lider(bully, evento_parar, timeout: float) -> bool:
+    """Espera a eleição terminar sem bloquear indefinidamente o nó."""
+    limite = time.monotonic() + timeout
+    while not evento_parar.is_set():
+        if bully.lider_atual() is not None:
+            return True
+        restante = limite - time.monotonic()
+        if restante <= 0:
+            return False
+        evento_parar.wait(min(0.05, restante))
+    return False
+
+
 class Agregador:
     """Papel de líder: consolida migrações, guarda o melhor global e registra leituras."""
 
@@ -208,6 +221,12 @@ class No:
             self.executor.submit(self.agregador.finalizar)
 
     def _thread_ag(self):
+        if self.args.aguardar_lider:
+            timeout = config.ATRASO_ELEICAO_INICIAL + config.TIMEOUT_COORDENADOR + 1.0
+            self.log(f"benchmark: aguardando líder por até {timeout:.1f}s antes do AG")
+            if not aguardar_lider(self.bully, self.parar, timeout):
+                self.log("benchmark: eleição não terminou; AG não iniciado")
+                return
         self.log(f"AG iniciado: população={self.ag.tamanho_populacao}, "
                  f"gerações={self.args.geracoes}")
         for _ in range(self.args.geracoes):
@@ -337,6 +356,8 @@ def ler_argumentos():
     parser.add_argument("--atraso", type=float, default=config.ATRASO_GERACAO,
                         help="pausa entre gerações em segundos")
     parser.add_argument("--semente", type=int, default=None)
+    parser.add_argument("--aguardar-lider", action="store_true",
+                        help="aguarda a eleição antes do AG (uso pelo benchmark)")
     parser.add_argument("--limpar", action="store_true",
                         help="apaga resultados/ antes de iniciar")
     return parser.parse_args()
