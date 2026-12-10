@@ -43,7 +43,10 @@ TIMEOUT_RPC = 2.0
 BACKOFF_RETRY = (0.5, 1.0, 2.0)
 
 RAIZ_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIR_RESULTADOS = os.path.join(RAIZ_PROJETO, "resultados")
+DIR_RESULTADOS = os.environ.get(
+    "SENSORES_RESULTADOS_DIR",
+    os.path.join(RAIZ_PROJETO, "resultados"),
+)
 ARQ_MELHOR_GLOBAL = os.path.join(DIR_RESULTADOS, "melhor_global.json")
 ARQ_HISTORICO = os.path.join(DIR_RESULTADOS, "historico.csv")
 ARQ_LEITURAS = os.path.join(DIR_RESULTADOS, "leituras.log")

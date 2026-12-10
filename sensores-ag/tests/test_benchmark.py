@@ -1,9 +1,23 @@
 import csv
+import importlib
+import io
 import json
+from pathlib import Path
 
 import pytest
 
-from benchmark import montar_peers, resumir_execucoes, salvar_resumos
+import config
+from benchmark import (
+    ConfiguracaoExecucao,
+    executar_benchmark,
+    executar_cenario,
+    gerar_grafico,
+    ler_argumentos,
+    montar_comando_no,
+    montar_peers,
+    resumir_execucoes,
+    salvar_resumos,
+)
 
 
 def test_montar_peers_ordena_ids_e_incrementa_portas():
@@ -112,3 +126,210 @@ def test_salvar_resumos_cria_csvs_e_json_reproduziveis(tmp_path):
             "fitness_desvio": 0.0,
         }
     ]
+
+
+def nova_configuracao(tmp_path, **alteracoes):
+    valores = {
+        "nos": 2,
+        "repeticao": 1,
+        "semente": 42,
+        "geracoes": 100,
+        "porta_base": 51000,
+        "timeout_s": 1.0,
+        "destino": tmp_path,
+        "atraso": 0.0,
+        "graca_s": 0.0,
+        "python": Path("python-teste"),
+    }
+    valores.update(alteracoes)
+    return ConfiguracaoExecucao(**valores)
+
+
+def test_montar_comando_no_configura_cenario_reproduzivel(tmp_path):
+    configuracao = nova_configuracao(tmp_path)
+
+    comando = montar_comando_no(configuracao, id_no=2)
+
+    assert comando[0] == "python-teste"
+    assert comando[1].endswith("src\\no.py") or comando[1].endswith("src/no.py")
+    assert comando[comando.index("--id") + 1] == "2"
+    assert comando[comando.index("--port") + 1] == "51001"
+    assert comando[comando.index("--peers") + 1] == (
+        "1:localhost:51000,2:localhost:51001"
+    )
+    assert comando[comando.index("--geracoes") + 1] == "100"
+    assert comando[comando.index("--semente") + 1] == "42"
+    assert comando[comando.index("--atraso") + 1] == "0.0"
+    assert "--aguardar-lider" in comando
+
+
+def test_config_respeita_diretorio_de_resultados_do_ambiente(monkeypatch, tmp_path):
+    destino = tmp_path / "resultados-isolados"
+    monkeypatch.setenv("SENSORES_RESULTADOS_DIR", str(destino))
+    try:
+        modulo = importlib.reload(config)
+        assert Path(modulo.DIR_RESULTADOS) == destino
+        assert Path(modulo.ARQ_MELHOR_GLOBAL) == destino / "melhor_global.json"
+    finally:
+        monkeypatch.delenv("SENSORES_RESULTADOS_DIR", raising=False)
+        importlib.reload(config)
+
+
+class ProcessoFalso:
+    def __init__(self, saida="", codigo=None):
+        self.stdout = io.StringIO(saida)
+        self.codigo = codigo
+        self.terminado = False
+        self.morto = False
+
+    def poll(self):
+        return self.codigo
+
+    def terminate(self):
+        self.terminado = True
+        self.codigo = 0
+
+    def wait(self, timeout=None):
+        return self.codigo
+
+    def kill(self):
+        self.morto = True
+        self.codigo = -9
+
+
+def test_executar_cenario_isola_resultados_preserva_logs_e_limpa_processos(tmp_path):
+    processos = []
+
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        (resultados / "melhor_global.json").write_text(
+            json.dumps({"fitness": 0.91, "individuo": [1.0, 2.0], "geracao": 100}),
+            encoding="utf-8",
+        )
+        processo = ProcessoFalso("AG concluído (100 gerações)\n")
+        processos.append(processo)
+        return processo
+
+    configuracao = nova_configuracao(tmp_path)
+    resultado = executar_cenario(configuracao, iniciador=iniciar)
+
+    assert resultado["status"] == "ok"
+    assert resultado["melhor_fitness"] == pytest.approx(0.91)
+    assert resultado["nos"] == 2
+    assert resultado["repeticao"] == 1
+    assert all(processo.terminado for processo in processos)
+    diretorio = tmp_path / "nos-2" / "repeticao-01"
+    assert (diretorio / "no-1.log").read_text(encoding="utf-8") == (
+        "AG concluído (100 gerações)\n"
+    )
+    assert (diretorio / "no-2.log").exists()
+
+
+def test_executar_cenario_registra_timeout_e_limpa_processos(tmp_path):
+    processos = []
+
+    def iniciar(comando, **opcoes):
+        processo = ProcessoFalso()
+        processos.append(processo)
+        return processo
+
+    configuracao = nova_configuracao(tmp_path, timeout_s=0.01)
+    resultado = executar_cenario(configuracao, iniciador=iniciar)
+
+    assert resultado["status"] == "timeout"
+    assert "0.01" in resultado["erro"]
+    assert all(processo.terminado for processo in processos)
+
+
+def test_executar_cenario_registra_saida_antecipada_do_no(tmp_path):
+    def iniciar(comando, **opcoes):
+        return ProcessoFalso(codigo=2)
+
+    resultado = executar_cenario(nova_configuracao(tmp_path), iniciador=iniciar)
+
+    assert resultado["status"] == "erro"
+    assert "código 2" in resultado["erro"]
+
+
+def test_executar_cenario_rejeita_melhor_global_invalido(tmp_path):
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        (resultados / "melhor_global.json").write_text("{inválido", encoding="utf-8")
+        return ProcessoFalso("AG concluído\n")
+
+    resultado = executar_cenario(nova_configuracao(tmp_path), iniciador=iniciar)
+
+    assert resultado["status"] == "erro"
+    assert "melhor_global.json inválido" in resultado["erro"]
+
+
+def test_ler_argumentos_aceita_parametros_do_experimento(tmp_path):
+    argumentos = ler_argumentos([
+        "--nos", "1,3",
+        "--repeticoes", "4",
+        "--geracoes", "250",
+        "--semente", "10",
+        "--porta-base", "52000",
+        "--timeout", "30",
+        "--saida", str(tmp_path),
+    ])
+
+    assert argumentos.nos == [1, 3]
+    assert argumentos.repeticoes == 4
+    assert argumentos.geracoes == 250
+    assert argumentos.semente == 10
+    assert argumentos.porta_base == 52000
+    assert argumentos.timeout == 30.0
+    assert argumentos.saida == tmp_path
+
+
+def test_executar_benchmark_percorre_cenarios_e_gera_artefatos(tmp_path):
+    argumentos = ler_argumentos([
+        "--nos", "1,2,3",
+        "--repeticoes", "2",
+        "--geracoes", "20",
+        "--saida", str(tmp_path),
+    ])
+    recebidas = []
+
+    def executor(configuracao):
+        recebidas.append(configuracao)
+        return {
+            "nos": configuracao.nos,
+            "repeticao": configuracao.repeticao,
+            "semente": configuracao.semente,
+            "geracoes": configuracao.geracoes,
+            "duracao_s": float(10 - configuracao.nos),
+            "melhor_fitness": 0.5 + configuracao.nos / 10,
+            "status": "ok",
+            "erro": "",
+        }
+
+    linhas = executar_benchmark(argumentos, executor=executor)
+
+    assert [(c.nos, c.repeticao) for c in recebidas] == [
+        (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2)
+    ]
+    assert len(linhas) == 6
+    assert (tmp_path / "execucoes.csv").exists()
+    assert (tmp_path / "resumo.csv").exists()
+    assert (tmp_path / "resumo.json").exists()
+    assert (tmp_path / "desempenho.png").stat().st_size > 0
+
+
+def test_gerar_grafico_ignora_grupo_sem_execucao_valida(tmp_path):
+    resumo = [{
+        "nos": 1,
+        "execucoes_validas": 0,
+        "falhas": 1,
+        "duracao_media_s": None,
+        "duracao_desvio_s": None,
+        "fitness_medio": None,
+        "fitness_desvio": None,
+    }]
+
+    gerar_grafico(resumo, tmp_path / "vazio.png")
+
+    assert (tmp_path / "vazio.png").stat().st_size > 0
