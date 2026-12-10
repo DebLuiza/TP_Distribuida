@@ -20,7 +20,8 @@ class AlgoritmoGenetico:
                  sigma_mutacao=config.SIGMA_MUTACAO,
                  prob_mutacao=config.PROB_MUTACAO,
                  num_elite=config.NUM_ELITE,
-                 limite=config.LARGURA):
+                 limite=config.LARGURA,
+                 contar_avaliacoes=False):
         self.tamanho_populacao = tamanho_populacao
         self.num_genes = num_genes
         self.funcao_fitness = funcao_fitness
@@ -30,8 +31,11 @@ class AlgoritmoGenetico:
         self.prob_mutacao = prob_mutacao
         self.num_elite = num_elite
         self.limite = limite
+        self.contar_avaliacoes = contar_avaliacoes
         self.aleatorio = random.Random(semente)
         self.trava = threading.Lock()
+        self._trava_avaliacoes = threading.Lock()
+        self._avaliacoes = 0
         self.geracao = 0
         self.populacao = [self._avaliar(self._individuo_aleatorio())
                           for _ in range(tamanho_populacao)]
@@ -40,7 +44,15 @@ class AlgoritmoGenetico:
         return [self.aleatorio.uniform(0, self.limite) for _ in range(self.num_genes)]
 
     def _avaliar(self, individuo):
+        if self.contar_avaliacoes:
+            with self._trava_avaliacoes:
+                self._avaliacoes += 1
         return (individuo, self.funcao_fitness(individuo))
+
+    @property
+    def avaliacoes(self):
+        with self._trava_avaliacoes:
+            return self._avaliacoes
 
     def _limitar(self, valor):
         return min(self.limite, max(0.0, valor))

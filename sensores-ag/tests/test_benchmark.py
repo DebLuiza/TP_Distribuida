@@ -204,6 +204,24 @@ def escrever_resultado_no(resultados, id_no, fitness):
         json.dumps({"id_no": id_no, "geracao": 100, "fitness": fitness}),
         encoding="utf-8",
     )
+    (resultados / f"benchmark_metricas_no_{id_no}.json").write_text(
+        json.dumps({
+            "id_no": id_no,
+            "avaliacoes": 100,
+            "tempo_alvo_s": None,
+            "rpc_tentativas": 0,
+            "rpc_falhas": 0,
+            "rpc_bytes_enviados": 0,
+            "rpc_bytes_recebidos": 0,
+            "rpc_tempo_acumulado_s": 0.0,
+        }),
+        encoding="utf-8",
+    )
+    (resultados / f"benchmark_curva_no_{id_no}.csv").write_text(
+        "geracao,tempo_s,melhor_fitness,avaliacoes\n"
+        f"100,0.5,{fitness},100\n",
+        encoding="utf-8",
+    )
 
 
 def test_executar_cenario_isola_resultados_preserva_logs_e_limpa_processos(tmp_path):

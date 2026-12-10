@@ -48,6 +48,33 @@ def salvar_resultado_benchmark(id_no: int, geracao: int, fitness: float) -> Path
     return destino
 
 
+def salvar_metricas_benchmark(id_no: int, metricas: dict) -> Path:
+    """Publica atomicamente as métricas de desempenho de uma ilha."""
+    diretorio = Path(config.DIR_RESULTADOS)
+    diretorio.mkdir(parents=True, exist_ok=True)
+    destino = diretorio / f"benchmark_metricas_no_{id_no}.json"
+    temporario = diretorio / f"benchmark_metricas_no_{id_no}.{os.getpid()}.tmp"
+    dados = {"id_no": id_no, **metricas}
+    with temporario.open("w", encoding="utf-8") as arquivo:
+        json.dump(dados, arquivo, ensure_ascii=False, indent=2)
+    os.replace(temporario, destino)
+    return destino
+
+
+def registrar_progresso_benchmark(id_no: int, geracao: int, tempo_s: float,
+                                  fitness: float, avaliacoes: int) -> None:
+    """Anexa um ponto de progresso para comparar fitness no mesmo tempo."""
+    diretorio = Path(config.DIR_RESULTADOS)
+    diretorio.mkdir(parents=True, exist_ok=True)
+    caminho = diretorio / f"benchmark_curva_no_{id_no}.csv"
+    novo = not caminho.exists()
+    with caminho.open("a", encoding="utf-8", newline="") as arquivo:
+        escritor = csv.writer(arquivo)
+        if novo:
+            escritor.writerow(["geracao", "tempo_s", "melhor_fitness", "avaliacoes"])
+        escritor.writerow([geracao, f"{tempo_s:.6f}", f"{fitness:.12f}", avaliacoes])
+
+
 class Agregador:
     """Papel de líder: consolida migrações, guarda o melhor global e registra leituras."""
 
@@ -220,8 +247,16 @@ class No:
         self.bully.ao_assumir = self._ao_assumir
         self.agregador = Agregador(self.log, self.executor)
         semente = None if args.semente is None else args.semente + self.id_no
-        self.ag = AlgoritmoGenetico(semente=semente)
+        self.ag = AlgoritmoGenetico(
+            semente=semente, contar_avaliacoes=args.aguardar_lider)
         self.aleatorio = random.Random(semente)
+        self.inicio_benchmark = float(os.environ.get(
+            "SENSORES_BENCHMARK_START", time.monotonic()))
+        self.fitness_alvo = float(os.environ.get(
+            "SENSORES_FITNESS_ALVO", getattr(args, "fitness_alvo", 0.8)))
+        self.tempo_alvo_s = None
+        self._trava_tempo_alvo = threading.Lock()
+        self._trava_curva_benchmark = threading.Lock()
         self.ag_concluido = threading.Event()
         self._trava_migracao = threading.Lock()
         self._migrando = False
@@ -236,6 +271,7 @@ class No:
 
     def _thread_ag(self):
         if self.args.aguardar_lider:
+            self._registrar_progresso_benchmark(0)
             timeout = config.ATRASO_ELEICAO_INICIAL + config.TIMEOUT_COORDENADOR + 1.0
             self.log(f"benchmark: aguardando líder por até {timeout:.1f}s antes do AG")
             if not aguardar_lider(self.bully, self.parar, timeout):
@@ -247,10 +283,14 @@ class No:
             if self.parar.is_set():
                 return
             geracao = self.ag.proxima_geracao()
+            if self.args.aguardar_lider:
+                self._registrar_progresso_benchmark(geracao)
             if geracao % config.INTERVALO_MIGRACAO == 0:
                 self.log(f"geração {geracao}: melhor fitness local = {self.ag.melhor()[1]:.4f}")
                 self._disparar_migracao(geracao)
             self.parar.wait(self.args.atraso)
+        if self.args.aguardar_lider:
+            self._aguardar_migracao_benchmark()
         self.ag_concluido.set()
         individuo, valor = self.ag.melhor()
         if self.bully.sou_lider():
@@ -259,6 +299,19 @@ class No:
             salvar_resultado_benchmark(self.id_no, self.ag.geracao, valor)
         self.log(f"AG concluído ({self.args.geracoes} gerações); melhor local = {valor:.4f}. "
                  f"Nó segue ativo (Ctrl+C para sair)")
+        if self.args.aguardar_lider:
+            self._aguardar_barreira_metricas()
+            self.parar.set()
+            self.bully.parar()
+            self.executor.shutdown(wait=True, cancel_futures=True)
+            salvar_metricas_benchmark(self.id_no, {
+                "geracoes": self.ag.geracao,
+                "melhor_fitness": self.ag.melhor()[1],
+                "avaliacoes": self.ag.avaliacoes,
+                "tempo_alvo_s": self._ler_tempo_alvo(),
+                **self.cliente.metricas_rpc(),
+            })
+            self.log("benchmark: metricas RPC e fitness coletadas apos barreira")
 
     def _disparar_migracao(self, geracao):
         """Nunca bloqueia o AG: a migração remota roda em outra thread."""
@@ -275,6 +328,8 @@ class No:
         elif lider == self.id_no:
             recebidos = self.agregador.consolidar(self.id_no, geracao, melhores)
             self.ag.substituir_piores([ind for ind, _ in recebidos])
+            if self.args.aguardar_lider:
+                self._registrar_progresso_benchmark(geracao)
             self.log("migração local consolidada; 5 piores substituídos pelos 5 melhores globais")
             self._fim_migracao()
         else:
@@ -292,6 +347,8 @@ class No:
                 self.log(f"no={lider} não é mais líder; migração descartada")
             else:
                 self.ag.substituir_piores([list(i.genes) for i in resposta.individuos])
+                if self.args.aguardar_lider:
+                    self._registrar_progresso_benchmark(self.ag.geracao)
                 melhor = max(i.fitness for i in resposta.individuos)
                 self.log(f"migração recebida do líder no={lider}: top-5 global "
                          f"(melhor={melhor:.4f}) substituiu os 5 piores")
@@ -303,6 +360,42 @@ class No:
     def _fim_migracao(self):
         with self._trava_migracao:
             self._migrando = False
+
+    def _registrar_progresso_benchmark(self, geracao):
+        _, valor = self.ag.melhor()
+        tempo_s = max(0.0, time.monotonic() - self.inicio_benchmark)
+        if valor >= self.fitness_alvo:
+            with self._trava_tempo_alvo:
+                if self.tempo_alvo_s is None:
+                    self.tempo_alvo_s = tempo_s
+        with self._trava_curva_benchmark:
+            registrar_progresso_benchmark(
+                self.id_no, geracao, tempo_s, valor, self.ag.avaliacoes)
+
+    def _ler_tempo_alvo(self):
+        with self._trava_tempo_alvo:
+            return self.tempo_alvo_s
+
+    def _aguardar_migracao_benchmark(self):
+        limite = (time.monotonic() + config.TIMEOUT_RPC *
+                  (len(config.BACKOFF_RETRY) + 1) + sum(config.BACKOFF_RETRY) + 1.0)
+        while time.monotonic() < limite:
+            with self._trava_migracao:
+                if not self._migrando:
+                    return
+            time.sleep(0.01)
+
+    def _aguardar_barreira_metricas(self):
+        caminho = os.environ.get("SENSORES_BENCHMARK_BARRIER")
+        if not caminho:
+            return
+        limite = time.monotonic() + float(os.environ.get(
+            "SENSORES_BENCHMARK_BARRIER_TIMEOUT", "120"))
+        while not self.parar.is_set() and time.monotonic() < limite:
+            if os.path.exists(caminho):
+                return
+            self.parar.wait(0.01)
+        self.log("benchmark: barreira de metricas ausente; usando coleta local")
 
     def _thread_sensor(self):
         temperatura = self.aleatorio.uniform(25.0, 35.0)
@@ -374,6 +467,8 @@ def ler_argumentos():
     parser.add_argument("--semente", type=int, default=None)
     parser.add_argument("--aguardar-lider", action="store_true",
                         help="aguarda a eleição antes do AG (uso pelo benchmark)")
+    parser.add_argument("--fitness-alvo", type=float, default=0.8,
+                        help="alvo de fitness para medir tempo no benchmark")
     parser.add_argument("--limpar", action="store_true",
                         help="apaga resultados/ antes de iniciar")
     return parser.parse_args()

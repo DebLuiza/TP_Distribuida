@@ -49,6 +49,14 @@ class ClienteNos:
         self.ao_falhar = ao_falhar
         self._stubs = {}
         self._trava = threading.Lock()
+        self._trava_metricas = threading.Lock()
+        self._metricas_rpc = {
+            "rpc_tentativas": 0,
+            "rpc_falhas": 0,
+            "rpc_bytes_enviados": 0,
+            "rpc_bytes_recebidos": 0,
+            "rpc_tempo_acumulado_s": 0.0,
+        }
 
     def _stub(self, id_peer):
         with self._trava:
@@ -64,11 +72,24 @@ class ClienteNos:
         esperas = config.BACKOFF_RETRY[:retentativas]
         for tentativa in range(len(esperas) + 1):
             mensagem = tipo_msg(id_no=self.id_no, ts_lamport=self.relogio.incrementar(), **campos)
+            tamanho_envio = mensagem.ByteSize()
+            with self._trava_metricas:
+                self._metricas_rpc["rpc_tentativas"] += 1
+                self._metricas_rpc["rpc_bytes_enviados"] += tamanho_envio
+            inicio_rpc = time.monotonic()
             try:
                 resposta = getattr(stub, metodo)(mensagem, timeout=config.TIMEOUT_RPC)
+                tempo_rpc = time.monotonic() - inicio_rpc
+                with self._trava_metricas:
+                    self._metricas_rpc["rpc_tempo_acumulado_s"] += tempo_rpc
+                    self._metricas_rpc["rpc_bytes_recebidos"] += resposta.ByteSize()
                 self.relogio.receber(resposta.ts_lamport)
                 return resposta
             except grpc.RpcError as erro:
+                tempo_rpc = time.monotonic() - inicio_rpc
+                with self._trava_metricas:
+                    self._metricas_rpc["rpc_falhas"] += 1
+                    self._metricas_rpc["rpc_tempo_acumulado_s"] += tempo_rpc
                 codigo = erro.code().name if hasattr(erro, "code") else "ERRO"
                 if tentativa < len(esperas):
                     self.log(f"falha em {metodo} para no={id_peer} ({codigo}); "
@@ -80,3 +101,8 @@ class ClienteNos:
             if self.ao_falhar:
                 self.ao_falhar(id_peer)
         return None
+
+    def metricas_rpc(self):
+        """Retorna uma cópia consistente dos contadores de chamadas RPC."""
+        with self._trava_metricas:
+            return dict(self._metricas_rpc)

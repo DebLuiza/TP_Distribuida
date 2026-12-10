@@ -8,8 +8,8 @@ Atender ao requisito adicional da segunda entrega que permite analisar o desempe
 
 - Executar automaticamente cenários com 1, 2 e 3 nós locais.
 - Repetir cada cenário com sementes controladas.
-- Medir duração fim a fim e melhor fitness global.
-- Produzir dados brutos por execução, resumo CSV/JSON e gráfico para o relatório.
+- Medir duracao fim a fim, fitness final, fitness no mesmo corte temporal, tempo ate um fitness-alvo, avaliacoes de fitness e custo de comunicacao.
+- Produzir curvas por no, dados brutos por execucao, resumo CSV/JSON e graficos para o relatorio.
 - Manter inalterado o comportamento padrão de `src/no.py`.
 - Documentar como reproduzir e interpretar o experimento.
 
@@ -38,11 +38,11 @@ Atender ao requisito adicional da segunda entrega que permite analisar o desempe
 
 Um novo `src/benchmark.py` iniciará `src/no.py` como subprocessos, um por nó, usando portas locais e um diretório de resultados exclusivo por execução. O nó ganhará uma opção exclusiva de benchmark para aguardar a eleição antes de iniciar o AG; sem essa opção, seu funcionamento continuará igual.
 
-O orquestrador reconhecerá a conclusão de cada ilha pela saída estruturada do processo, encerrará todos os subprocessos com garantia de limpeza e lerá `melhor_global.json`. Cada execução registrará número de nós, repetição, semente, gerações, duração, melhor fitness e estado. Ao final serão gerados `execucoes.csv`, `resumo.csv`, `resumo.json` e `desempenho.png`.
+O orquestrador inicia `src/no.py` como subprocessos locais, um por no, usa portas e diretorios isolados por repeticao e encerra os processos ao concluir ou falhar. Cada no registra curva de fitness, avaliacoes e metricas de RPC. O resumo calcula fitness no mesmo tempo usando a menor duracao valida do experimento como corte; tambem calcula o primeiro tempo em que alguma ilha atinge o fitness-alvo. Os artefatos incluem `execucoes.csv`, `resumo.csv`, `resumo.json`, curvas por no e `desempenho.png`.
 
 ## Interpretação
 
-A comparação principal será qualidade da solução no mesmo número de gerações e custo fim a fim. O relatório deverá explicar que 2 e 3 nós avaliam mais populações simultaneamente; por isso, duração isolada não é speedup computacional direto. A execução com um nó será a linha de base exigida pelo enunciado.
+A analise compara qualidade no mesmo numero de geracoes e no mesmo intervalo temporal, alem de duracao e custo RPC. O tempo acumulado de RPC e soma das chamadas concorrentes, podendo superar a duracao fim a fim. Como cada ilha executa uma populacao completa, o experimento nao deve ser descrito como speedup linear. A execucao com um no e a linha de base local.
 
 ## Critérios de aceitação
 
@@ -50,6 +50,6 @@ A comparação principal será qualidade da solução no mesmo número de geraç
 - Sementes, gerações, portas, timeout e diretório de saída são configuráveis.
 - O benchmark não mistura dados de repetições diferentes.
 - Falha ou timeout produz registro explícito e não deixa subprocessos ativos.
-- O resumo contém média e desvio padrão de duração e fitness por número de nós.
+- O resumo contem medias e desvios de duracao, fitness final e no corte temporal, tempo ate alvo, avaliacoes e todas as metricas RPC.
 - Os testes atuais e os novos testes passam.
 - O README contém comando de reprodução e orientação para o relatório.

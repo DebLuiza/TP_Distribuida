@@ -20,8 +20,18 @@ CAMPOS_EXECUCAO = (
     "repeticao",
     "semente",
     "geracoes",
+    "fitness_alvo",
     "duracao_s",
     "melhor_fitness",
+    "fitness_tempo_comum",
+    "tempo_comum_s",
+    "tempo_alvo_s",
+    "avaliacoes",
+    "rpc_tentativas",
+    "rpc_falhas",
+    "rpc_bytes_enviados",
+    "rpc_bytes_recebidos",
+    "rpc_tempo_acumulado_s",
     "status",
     "erro",
 )
@@ -34,6 +44,23 @@ CAMPOS_RESUMO = (
     "duracao_desvio_s",
     "fitness_medio",
     "fitness_desvio",
+    "fitness_tempo_comum_medio",
+    "fitness_tempo_comum_desvio",
+    "execucoes_com_alvo",
+    "tempo_alvo_medio_s",
+    "tempo_alvo_desvio_s",
+    "avaliacoes_media",
+    "avaliacoes_desvio",
+    "rpc_tentativas_media",
+    "rpc_tentativas_desvio",
+    "rpc_falhas_media",
+    "rpc_falhas_desvio",
+    "rpc_bytes_enviados_media",
+    "rpc_bytes_enviados_desvio",
+    "rpc_bytes_recebidos_media",
+    "rpc_bytes_recebidos_desvio",
+    "rpc_tempo_acumulado_medio_s",
+    "rpc_tempo_acumulado_desvio_s",
 )
 
 RAIZ_PROJETO = Path(__file__).resolve().parent.parent
@@ -50,6 +77,7 @@ class ConfiguracaoExecucao:
     timeout_s: float
     destino: Path
     atraso: float = 0.0
+    fitness_alvo: float = 0.8
     python: Path = Path(sys.executable)
 
 
@@ -74,6 +102,7 @@ def montar_comando_no(configuracao: ConfiguracaoExecucao, id_no: int) -> list[st
         "--atraso", str(configuracao.atraso),
         "--semente", str(configuracao.semente),
         "--aguardar-lider",
+        "--fitness-alvo", str(configuracao.fitness_alvo),
     ]
 
 
@@ -93,7 +122,18 @@ def resumir_execucoes(linhas: list[dict]) -> list[dict]:
         validas = [linha for linha in grupo if linha["status"] == "ok"]
         duracoes = [float(linha["duracao_s"]) for linha in validas]
         fitness = [float(linha["melhor_fitness"]) for linha in validas]
-        resumo.append({
+        def valores(campo):
+            return [float(linha[campo]) for linha in validas if linha.get(campo) is not None]
+
+        fitness_comum = valores("fitness_tempo_comum")
+        tempos_alvo = valores("tempo_alvo_s")
+        avaliacoes = valores("avaliacoes")
+        rpc_tentativas = valores("rpc_tentativas")
+        rpc_falhas = valores("rpc_falhas")
+        rpc_bytes_enviados = valores("rpc_bytes_enviados")
+        rpc_bytes_recebidos = valores("rpc_bytes_recebidos")
+        rpc_tempo = valores("rpc_tempo_acumulado_s")
+        item_resumo = {
             "nos": numero_nos,
             "execucoes_validas": len(validas),
             "falhas": len(grupo) - len(validas),
@@ -101,7 +141,29 @@ def resumir_execucoes(linhas: list[dict]) -> list[dict]:
             "duracao_desvio_s": _desvio_amostral(duracoes) if duracoes else None,
             "fitness_medio": statistics.mean(fitness) if fitness else None,
             "fitness_desvio": _desvio_amostral(fitness) if fitness else None,
-        })
+        }
+        if any(campo in linha for linha in grupo for campo in (
+                "fitness_tempo_comum", "tempo_alvo_s", "avaliacoes", "rpc_tentativas")):
+            item_resumo.update({
+                "fitness_tempo_comum_medio": statistics.mean(fitness_comum) if fitness_comum else None,
+                "fitness_tempo_comum_desvio": _desvio_amostral(fitness_comum),
+                "execucoes_com_alvo": len(tempos_alvo),
+                "tempo_alvo_medio_s": statistics.mean(tempos_alvo) if tempos_alvo else None,
+                "tempo_alvo_desvio_s": _desvio_amostral(tempos_alvo),
+                "avaliacoes_media": statistics.mean(avaliacoes) if avaliacoes else None,
+                "avaliacoes_desvio": _desvio_amostral(avaliacoes),
+                "rpc_tentativas_media": statistics.mean(rpc_tentativas) if rpc_tentativas else None,
+                "rpc_tentativas_desvio": _desvio_amostral(rpc_tentativas),
+                "rpc_falhas_media": statistics.mean(rpc_falhas) if rpc_falhas else None,
+                "rpc_falhas_desvio": _desvio_amostral(rpc_falhas),
+                "rpc_bytes_enviados_media": statistics.mean(rpc_bytes_enviados) if rpc_bytes_enviados else None,
+                "rpc_bytes_enviados_desvio": _desvio_amostral(rpc_bytes_enviados),
+                "rpc_bytes_recebidos_media": statistics.mean(rpc_bytes_recebidos) if rpc_bytes_recebidos else None,
+                "rpc_bytes_recebidos_desvio": _desvio_amostral(rpc_bytes_recebidos),
+                "rpc_tempo_acumulado_medio_s": statistics.mean(rpc_tempo) if rpc_tempo else None,
+                "rpc_tempo_acumulado_desvio_s": _desvio_amostral(rpc_tempo),
+            })
+        resumo.append(item_resumo)
     return resumo
 
 
@@ -117,7 +179,15 @@ def salvar_resumos(linhas: list[dict], destino: Path) -> None:
     destino = Path(destino)
     destino.mkdir(parents=True, exist_ok=True)
     resumo = resumir_execucoes(linhas)
-    _salvar_csv(destino / "execucoes.csv", linhas, CAMPOS_EXECUCAO)
+    campos_execucao = CAMPOS_EXECUCAO
+    metricas_presentes = any("avaliacoes" in linha for linha in linhas)
+    if not metricas_presentes:
+        campos_execucao = tuple(campo for campo in CAMPOS_EXECUCAO if campo not in {
+            "fitness_alvo", "fitness_tempo_comum", "tempo_comum_s", "tempo_alvo_s",
+            "avaliacoes", "rpc_tentativas", "rpc_falhas", "rpc_bytes_enviados",
+            "rpc_bytes_recebidos", "rpc_tempo_acumulado_s",
+        })
+    _salvar_csv(destino / "execucoes.csv", linhas, campos_execucao)
     _salvar_csv(destino / "resumo.csv", resumo, CAMPOS_RESUMO)
     with (destino / "resumo.json").open("w", encoding="utf-8") as arquivo:
         json.dump(resumo, arquivo, ensure_ascii=False, indent=2)
@@ -165,6 +235,62 @@ def _ler_melhor_fitness(diretorio: Path, numero_nos: int) -> float:
     return max(fitness_finais)
 
 
+def _ler_metricas_nos(diretorio: Path, numero_nos: int) -> dict:
+    """Valida e agrega métricas instrumentadas em cada processo de nó."""
+    metricas_nos = []
+    for id_no in range(1, numero_nos + 1):
+        caminho = diretorio / f"benchmark_metricas_no_{id_no}.json"
+        try:
+            with caminho.open(encoding="utf-8") as arquivo:
+                dados = json.load(arquivo)
+            if dados.get("id_no") != id_no:
+                raise ValueError(f"id_no esperado={id_no}, recebido={dados.get('id_no')}")
+            metricas_nos.append(dados)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as erro:
+            raise ValueError(f"métricas finais do no={id_no} inválidas: {erro}") from erro
+
+    resultado = {}
+    for campo in ("avaliacoes", "rpc_tentativas", "rpc_falhas",
+                  "rpc_bytes_enviados", "rpc_bytes_recebidos"):
+        resultado[campo] = sum(int(no[campo]) for no in metricas_nos)
+    resultado["rpc_tempo_acumulado_s"] = round(
+        sum(float(no["rpc_tempo_acumulado_s"]) for no in metricas_nos), 6)
+    tempos_alvo = [float(no["tempo_alvo_s"]) for no in metricas_nos
+                   if no.get("tempo_alvo_s") is not None]
+    resultado["tempo_alvo_s"] = min(tempos_alvo) if tempos_alvo else None
+    return resultado
+
+
+def _fitness_ate_tempo(diretorio: Path, numero_nos: int, tempo_comum_s: float):
+    """Maior fitness observado em qualquer ilha até o corte temporal comum."""
+    melhores = []
+    for id_no in range(1, numero_nos + 1):
+        caminho = diretorio / f"benchmark_curva_no_{id_no}.csv"
+        try:
+            with caminho.open(encoding="utf-8", newline="") as arquivo:
+                pontos = [linha for linha in csv.DictReader(arquivo)
+                          if float(linha["tempo_s"]) <= tempo_comum_s]
+            if pontos:
+                melhores.append(max(float(linha["melhor_fitness"]) for linha in pontos))
+        except (OSError, ValueError, KeyError, csv.Error) as erro:
+            raise ValueError(f"curva de desempenho do no={id_no} inválida: {erro}") from erro
+    return max(melhores) if melhores else None
+
+
+def _metricas_vazias() -> dict:
+    return {
+        "fitness_tempo_comum": None,
+        "tempo_comum_s": None,
+        "tempo_alvo_s": None,
+        "avaliacoes": None,
+        "rpc_tentativas": None,
+        "rpc_falhas": None,
+        "rpc_bytes_enviados": None,
+        "rpc_bytes_recebidos": None,
+        "rpc_tempo_acumulado_s": None,
+    }
+
+
 def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Popen) -> dict:
     """Executa uma repetição e sempre devolve uma linha, inclusive após falha."""
     diretorio = (
@@ -178,8 +304,10 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
             "repeticao": configuracao.repeticao,
             "semente": configuracao.semente,
             "geracoes": configuracao.geracoes,
+            "fitness_alvo": configuracao.fitness_alvo,
             "duracao_s": 0.0,
             "melhor_fitness": None,
+            **_metricas_vazias(),
             "status": "erro",
             "erro": f"diretório de repetição já existe: {diretorio}",
         }
@@ -189,14 +317,21 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
     processos = []
     threads = []
     concluidos = []
+    barreira_enviada = False
+    caminho_barreira = resultados / "benchmark_barreira_metricas"
     inicio = time.monotonic()
     fim_medicao = None
     status = "erro"
     mensagem_erro = ""
     melhor_fitness = None
+    metricas = _metricas_vazias()
 
     ambiente = os.environ.copy()
     ambiente["SENSORES_RESULTADOS_DIR"] = str(resultados.resolve())
+    ambiente["SENSORES_BENCHMARK_START"] = str(inicio)
+    ambiente["SENSORES_FITNESS_ALVO"] = str(configuracao.fitness_alvo)
+    ambiente["SENSORES_BENCHMARK_BARRIER"] = str(caminho_barreira.resolve())
+    ambiente["SENSORES_BENCHMARK_BARRIER_TIMEOUT"] = str(configuracao.timeout_s)
     ambiente["PYTHONUNBUFFERED"] = "1"
     ambiente["PYTHONUTF8"] = "1"
     ambiente["PYTHONIOENCODING"] = "utf-8"
@@ -241,7 +376,19 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
                     raise RuntimeError(f"no={id_no} encerrou com código {codigo}")
 
             if all(evento.is_set() for evento in concluidos):
-                melhor_fitness = _ler_melhor_fitness(resultados, configuracao.nos)
+                if not barreira_enviada:
+                    # valida o resultado final antes de liberar a coleta de m\u00e9tricas
+                    melhor_fitness = _ler_melhor_fitness(resultados, configuracao.nos)
+                    caminho_barreira.write_text("coletar metricas", encoding="utf-8")
+                    barreira_enviada = True
+                arquivos_metricas = [
+                    resultados / f"benchmark_metricas_no_{id_no}.json"
+                    for id_no in range(1, configuracao.nos + 1)
+                ]
+                if not all(caminho.exists() for caminho in arquivos_metricas):
+                    time.sleep(0.01)
+                    continue
+                metricas.update(_ler_metricas_nos(resultados, configuracao.nos))
                 fim_medicao = time.monotonic()
                 if fim_medicao >= limite:
                     status = "timeout"
@@ -271,8 +418,10 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
         "repeticao": configuracao.repeticao,
         "semente": configuracao.semente,
         "geracoes": configuracao.geracoes,
+        "fitness_alvo": configuracao.fitness_alvo,
         "duracao_s": round(fim_medicao - inicio, 6),
         "melhor_fitness": melhor_fitness,
+        **metricas,
         "status": status,
         "erro": mensagem_erro,
     }
@@ -285,7 +434,8 @@ def gerar_grafico(resumo: list[dict], destino: Path) -> None:
     import matplotlib.pyplot as plt
 
     validos = [linha for linha in resumo if linha["execucoes_validas"] > 0]
-    figura, eixos = plt.subplots(1, 2, figsize=(10, 4))
+    figura, eixos = plt.subplots(2, 3, figsize=(14, 8))
+    eixos = eixos.flatten()
     if validos:
         nos = [linha["nos"] for linha in validos]
         eixos[0].errorbar(
@@ -302,6 +452,25 @@ def gerar_grafico(resumo: list[dict], destino: Path) -> None:
             marker="o",
             capsize=4,
         )
+        series = (
+            ("fitness_tempo_comum_medio", "fitness_tempo_comum_desvio", "Fitness no tempo comum", "Fitness"),
+            ("tempo_alvo_medio_s", "tempo_alvo_desvio_s", "Tempo ate o alvo", "Segundos"),
+            ("avaliacoes_media", "avaliacoes_desvio", "Avaliacoes de fitness", "Avaliacoes"),
+            ("rpc_tempo_acumulado_medio_s", None, "Tempo acumulado em RPC", "Segundos"),
+        )
+        for eixo, (campo, campo_desvio, titulo, unidade) in zip(eixos[2:], series):
+            linhas_metrica = [linha for linha in validos if linha.get(campo) is not None]
+            if linhas_metrica:
+                desvios = ([linha[campo_desvio] for linha in linhas_metrica]
+                           if campo_desvio else None)
+                eixo.errorbar(
+                    [linha["nos"] for linha in linhas_metrica],
+                    [linha[campo] for linha in linhas_metrica],
+                    yerr=desvios,
+                    marker="o",
+                    capsize=4,
+                )
+            eixo.set(title=titulo, xlabel="Numero de nos", ylabel=unidade)
     else:
         for eixo in eixos:
             eixo.text(0.5, 0.5, "Sem execuções válidas", ha="center", va="center")
@@ -338,6 +507,8 @@ def ler_argumentos(argv=None):
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--saida", type=Path, default=Path("benchmark_resultados"))
     parser.add_argument("--atraso", type=float, default=0.0)
+    parser.add_argument("--fitness-alvo", type=float, default=0.8,
+                        help="fitness-alvo comum para medir tempo até alcançá-lo")
     return parser.parse_args(argv)
 
 
@@ -359,6 +530,7 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
                 timeout_s=argumentos.timeout,
                 destino=destino,
                 atraso=argumentos.atraso,
+                fitness_alvo=argumentos.fitness_alvo,
             )
             linha = executor(configuracao)
             linhas.append(linha)
@@ -368,6 +540,19 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
                 f"({linha['duracao_s']:.3f}s, fitness={linha['melhor_fitness']})",
                 flush=True,
             )
+    duracoes_validas = [linha["duracao_s"] for linha in linhas
+                        if linha["status"] == "ok"]
+    tempo_comum_s = min(duracoes_validas) if duracoes_validas else None
+    for linha in linhas:
+        if linha["status"] != "ok" or tempo_comum_s is None:
+            continue
+        linha["tempo_comum_s"] = tempo_comum_s
+        diretorio = (destino / f"nos-{linha['nos']}"
+                     / f"repeticao-{linha['repeticao']:02d}" / "resultados")
+        if diretorio.exists():
+            linha["fitness_tempo_comum"] = _fitness_ate_tempo(
+                diretorio, linha["nos"], tempo_comum_s)
+    salvar_resumos(linhas, destino)
     resumo = resumir_execucoes(linhas)
     gerar_grafico(resumo, destino / "desempenho.png")
     return linhas
