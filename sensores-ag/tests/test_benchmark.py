@@ -328,6 +328,7 @@ def test_executar_cenario_aplica_deadline_ao_confirmar_resultados(monkeypatch, t
 
     assert resultado["status"] == "timeout"
     assert resultado["duracao_s"] < 0.05
+    assert resultado["melhor_fitness"] is None
 
 
 class ProcessoQueFalhaDepoisDoMarcador(ProcessoFalso):
@@ -496,3 +497,27 @@ def test_gerar_grafico_ignora_grupo_sem_execucao_valida(tmp_path):
     gerar_grafico(resumo, tmp_path / "vazio.png")
 
     assert (tmp_path / "vazio.png").stat().st_size > 0
+
+
+def test_relogio_do_benchmark_tem_resolucao_submilissegundo():
+    # time.monotonic no Windows tem resolução de ~15,6 ms e quantiza as durações
+    info = time.get_clock_info(config.RELOGIO_BENCHMARK)
+    assert info.monotonic
+    assert info.resolution < 1e-3
+    assert benchmark.relogio is getattr(time, config.RELOGIO_BENCHMARK)
+
+
+def test_executar_cenario_descarta_fitness_quando_metricas_nao_chegam(tmp_path):
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        id_no = int(comando[comando.index("--id") + 1])
+        escrever_resultado_no(resultados, id_no, 0.9)
+        (resultados / f"benchmark_metricas_no_{id_no}.json").unlink()
+        return ProcessoFalso("AG concluído\n")
+
+    resultado = executar_cenario(
+        nova_configuracao(tmp_path, timeout_s=0.3), iniciador=iniciar)
+
+    assert resultado["status"] == "timeout"
+    assert resultado["melhor_fitness"] is None

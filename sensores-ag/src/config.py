@@ -42,6 +42,10 @@ TIMEOUT_RPC = 2.0
 # esperas antes de cada uma das 3 retentativas
 BACKOFF_RETRY = (0.5, 1.0, 2.0)
 
+# relógio compartilhado entre processos no benchmark; time.monotonic no
+# Windows tem resolução de ~15,6 ms, perf_counter (QPC) tem ~100 ns
+RELOGIO_BENCHMARK = "perf_counter"
+
 RAIZ_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIR_RESULTADOS = os.environ.get(
     "SENSORES_RESULTADOS_DIR",

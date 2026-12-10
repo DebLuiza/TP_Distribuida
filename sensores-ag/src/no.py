@@ -251,7 +251,7 @@ class No:
             semente=semente, contar_avaliacoes=args.aguardar_lider)
         self.aleatorio = random.Random(semente)
         self.inicio_benchmark = float(os.environ.get(
-            "SENSORES_BENCHMARK_START", time.monotonic()))
+            "SENSORES_BENCHMARK_START", self._relogio_benchmark()))
         self.fitness_alvo = float(os.environ.get(
             "SENSORES_FITNESS_ALVO", getattr(args, "fitness_alvo", 0.8)))
         self.tempo_alvo_s = None
@@ -363,7 +363,7 @@ class No:
 
     def _registrar_progresso_benchmark(self, geracao):
         _, valor = self.ag.melhor()
-        tempo_s = max(0.0, time.monotonic() - self.inicio_benchmark)
+        tempo_s = max(0.0, self._relogio_benchmark() - self.inicio_benchmark)
         if valor >= self.fitness_alvo:
             with self._trava_tempo_alvo:
                 if self.tempo_alvo_s is None:
@@ -371,6 +371,10 @@ class No:
         with self._trava_curva_benchmark:
             registrar_progresso_benchmark(
                 self.id_no, geracao, tempo_s, valor, self.ag.avaliacoes)
+
+    @staticmethod
+    def _relogio_benchmark():
+        return getattr(time, config.RELOGIO_BENCHMARK)()
 
     def _ler_tempo_alvo(self):
         with self._trava_tempo_alvo:

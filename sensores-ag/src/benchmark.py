@@ -14,6 +14,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+import config
+
+relogio = getattr(time, config.RELOGIO_BENCHMARK)
+
 
 CAMPOS_EXECUCAO = (
     "nos",
@@ -319,7 +323,7 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
     concluidos = []
     barreira_enviada = False
     caminho_barreira = resultados / "benchmark_barreira_metricas"
-    inicio = time.monotonic()
+    inicio = relogio()
     fim_medicao = None
     status = "erro"
     mensagem_erro = ""
@@ -362,11 +366,12 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
 
         limite = inicio + configuracao.timeout_s
         while True:
-            agora = time.monotonic()
+            agora = relogio()
             if agora >= limite:
                 status = "timeout"
                 mensagem_erro = f"cenário excedeu timeout de {configuracao.timeout_s}s"
                 fim_medicao = agora
+                melhor_fitness = None
                 break
 
             for id_no, (processo, concluido) in enumerate(
@@ -389,7 +394,7 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
                     time.sleep(0.01)
                     continue
                 metricas.update(_ler_metricas_nos(resultados, configuracao.nos))
-                fim_medicao = time.monotonic()
+                fim_medicao = relogio()
                 if fim_medicao >= limite:
                     status = "timeout"
                     mensagem_erro = f"cenário excedeu timeout de {configuracao.timeout_s}s"
@@ -401,17 +406,17 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
                             raise RuntimeError(f"no={id_no} encerrou com código {codigo}")
                     status = "ok"
                 break
-            time.sleep(min(0.01, max(0.0, limite - time.monotonic())))
+            time.sleep(min(0.01, max(0.0, limite - relogio())))
     except Exception as erro:
         mensagem_erro = str(erro)
-        fim_medicao = time.monotonic()
+        fim_medicao = relogio()
     finally:
         _encerrar_processos(processos)
         for thread in threads:
             thread.join(timeout=1)
 
     if fim_medicao is None:
-        fim_medicao = time.monotonic()
+        fim_medicao = relogio()
 
     return {
         "nos": configuracao.nos,
