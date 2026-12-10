@@ -3,8 +3,8 @@
 import argparse
 import csv
 import json
+import math
 import os
-import shutil
 import statistics
 import subprocess
 import sys
@@ -50,7 +50,6 @@ class ConfiguracaoExecucao:
     timeout_s: float
     destino: Path
     atraso: float = 0.0
-    graca_s: float = 0.5
     python: Path = Path(sys.executable)
 
 
@@ -145,13 +144,25 @@ def _encerrar_processos(processos: list) -> None:
             processo.wait(timeout=5)
 
 
-def _ler_melhor_fitness(caminho: Path) -> float:
-    try:
-        with caminho.open(encoding="utf-8") as arquivo:
-            dados = json.load(arquivo)
-        return float(dados["fitness"])
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as erro:
-        raise ValueError(f"melhor_global.json inválido: {erro}") from erro
+def _ler_melhor_fitness(diretorio: Path, numero_nos: int) -> float:
+    fitness_finais = []
+    for id_no in range(1, numero_nos + 1):
+        caminho = diretorio / f"benchmark_no_{id_no}.json"
+        try:
+            with caminho.open(encoding="utf-8") as arquivo:
+                dados = json.load(arquivo)
+            valor_bruto = dados["fitness"]
+            if isinstance(valor_bruto, bool) or not isinstance(valor_bruto, (int, float)):
+                raise ValueError("fitness inválido: deve ser um número")
+            valor = float(valor_bruto)
+            if not math.isfinite(valor):
+                raise ValueError("fitness inválido: deve ser finito")
+            if dados.get("id_no") != id_no:
+                raise ValueError(f"id_no esperado={id_no}, recebido={dados.get('id_no')}")
+            fitness_finais.append(valor)
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as erro:
+            raise ValueError(f"resultado final do no={id_no} inválido: {erro}") from erro
+    return max(fitness_finais)
 
 
 def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Popen) -> dict:
@@ -162,7 +173,16 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
         / f"repeticao-{configuracao.repeticao:02d}"
     )
     if diretorio.exists():
-        shutil.rmtree(diretorio)
+        return {
+            "nos": configuracao.nos,
+            "repeticao": configuracao.repeticao,
+            "semente": configuracao.semente,
+            "geracoes": configuracao.geracoes,
+            "duracao_s": 0.0,
+            "melhor_fitness": None,
+            "status": "erro",
+            "erro": f"diretório de repetição já existe: {diretorio}",
+        }
     resultados = diretorio / "resultados"
     resultados.mkdir(parents=True, exist_ok=True)
 
@@ -170,6 +190,7 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
     threads = []
     concluidos = []
     inicio = time.monotonic()
+    fim_medicao = None
     status = "erro"
     mensagem_erro = ""
     melhor_fitness = None
@@ -206,37 +227,51 @@ def executar_cenario(configuracao: ConfiguracaoExecucao, iniciador=subprocess.Po
 
         limite = inicio + configuracao.timeout_s
         while True:
-            if all(evento.is_set() for evento in concluidos):
-                if configuracao.graca_s > 0:
-                    time.sleep(configuracao.graca_s)
-                melhor_fitness = _ler_melhor_fitness(resultados / "melhor_global.json")
-                status = "ok"
+            agora = time.monotonic()
+            if agora >= limite:
+                status = "timeout"
+                mensagem_erro = f"cenário excedeu timeout de {configuracao.timeout_s}s"
+                fim_medicao = agora
                 break
 
             for id_no, (processo, concluido) in enumerate(
                     zip(processos, concluidos), start=1):
                 codigo = processo.poll()
-                if codigo is not None and not concluido.is_set():
+                if codigo is not None:
                     raise RuntimeError(f"no={id_no} encerrou com código {codigo}")
 
-            if time.monotonic() >= limite:
-                status = "timeout"
-                mensagem_erro = f"cenário excedeu timeout de {configuracao.timeout_s}s"
+            if all(evento.is_set() for evento in concluidos):
+                melhor_fitness = _ler_melhor_fitness(resultados, configuracao.nos)
+                fim_medicao = time.monotonic()
+                if fim_medicao >= limite:
+                    status = "timeout"
+                    mensagem_erro = f"cenário excedeu timeout de {configuracao.timeout_s}s"
+                    melhor_fitness = None
+                else:
+                    for id_no, processo in enumerate(processos, start=1):
+                        codigo = processo.poll()
+                        if codigo is not None:
+                            raise RuntimeError(f"no={id_no} encerrou com código {codigo}")
+                    status = "ok"
                 break
-            time.sleep(0.01)
+            time.sleep(min(0.01, max(0.0, limite - time.monotonic())))
     except Exception as erro:
         mensagem_erro = str(erro)
+        fim_medicao = time.monotonic()
     finally:
         _encerrar_processos(processos)
         for thread in threads:
             thread.join(timeout=1)
+
+    if fim_medicao is None:
+        fim_medicao = time.monotonic()
 
     return {
         "nos": configuracao.nos,
         "repeticao": configuracao.repeticao,
         "semente": configuracao.semente,
         "geracoes": configuracao.geracoes,
-        "duracao_s": round(time.monotonic() - inicio, 6),
+        "duracao_s": round(fim_medicao - inicio, 6),
         "melhor_fitness": melhor_fitness,
         "status": status,
         "erro": mensagem_erro,
@@ -303,13 +338,14 @@ def ler_argumentos(argv=None):
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--saida", type=Path, default=Path("benchmark_resultados"))
     parser.add_argument("--atraso", type=float, default=0.0)
-    parser.add_argument("--graca", type=float, default=0.5)
     return parser.parse_args(argv)
 
 
 def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
     """Executa a matriz de cenários e salva progresso após cada repetição."""
     destino = Path(argumentos.saida)
+    if destino.exists() and any(destino.iterdir()):
+        raise FileExistsError(f"diretório de saída não está vazio: {destino}")
     destino.mkdir(parents=True, exist_ok=True)
     linhas = []
     for numero_nos in argumentos.nos:
@@ -323,7 +359,6 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
                 timeout_s=argumentos.timeout,
                 destino=destino,
                 atraso=argumentos.atraso,
-                graca_s=argumentos.graca,
             )
             linha = executor(configuracao)
             linhas.append(linha)
@@ -340,7 +375,11 @@ def executar_benchmark(argumentos, executor=executar_cenario) -> list[dict]:
 
 def main() -> int:
     argumentos = ler_argumentos()
-    linhas = executar_benchmark(argumentos)
+    try:
+        linhas = executar_benchmark(argumentos)
+    except (OSError, ValueError) as erro:
+        print(f"Erro: {erro}", file=sys.stderr)
+        return 2
     falhas = sum(linha["status"] != "ok" for linha in linhas)
     print(f"Artefatos salvos em {argumentos.saida.resolve()}")
     return 1 if falhas else 0

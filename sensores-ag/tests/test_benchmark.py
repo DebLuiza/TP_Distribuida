@@ -2,11 +2,14 @@ import csv
 import importlib
 import io
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 import config
+import benchmark
 from benchmark import (
     ConfiguracaoExecucao,
     executar_benchmark,
@@ -138,7 +141,6 @@ def nova_configuracao(tmp_path, **alteracoes):
         "timeout_s": 1.0,
         "destino": tmp_path,
         "atraso": 0.0,
-        "graca_s": 0.0,
         "python": Path("python-teste"),
     }
     valores.update(alteracoes)
@@ -197,12 +199,21 @@ class ProcessoFalso:
         self.codigo = -9
 
 
+def escrever_resultado_no(resultados, id_no, fitness):
+    (resultados / f"benchmark_no_{id_no}.json").write_text(
+        json.dumps({"id_no": id_no, "geracao": 100, "fitness": fitness}),
+        encoding="utf-8",
+    )
+
+
 def test_executar_cenario_isola_resultados_preserva_logs_e_limpa_processos(tmp_path):
     processos = []
 
     def iniciar(comando, **opcoes):
         resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
         resultados.mkdir(parents=True, exist_ok=True)
+        id_no = int(comando[comando.index("--id") + 1])
+        escrever_resultado_no(resultados, id_no, 0.92 - id_no / 100)
         (resultados / "melhor_global.json").write_text(
             json.dumps({"fitness": 0.91, "individuo": [1.0, 2.0], "geracao": 100}),
             encoding="utf-8",
@@ -256,13 +267,130 @@ def test_executar_cenario_rejeita_melhor_global_invalido(tmp_path):
     def iniciar(comando, **opcoes):
         resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
         resultados.mkdir(parents=True, exist_ok=True)
+        (resultados / "benchmark_no_1.json").write_text("{inválido", encoding="utf-8")
         (resultados / "melhor_global.json").write_text("{inválido", encoding="utf-8")
         return ProcessoFalso("AG concluído\n")
 
     resultado = executar_cenario(nova_configuracao(tmp_path), iniciador=iniciar)
 
     assert resultado["status"] == "erro"
-    assert "melhor_global.json inválido" in resultado["erro"]
+    assert "resultado final do no=1 inválido" in resultado["erro"]
+
+
+def test_executar_cenario_usa_maior_fitness_final_das_ilhas(tmp_path):
+    fitness_por_no = {1: 0.71, 2: 0.93}
+
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        id_no = int(comando[comando.index("--id") + 1])
+        escrever_resultado_no(resultados, id_no, fitness_por_no[id_no])
+        (resultados / "melhor_global.json").write_text(
+            json.dumps({"fitness": 0.5}), encoding="utf-8"
+        )
+        return ProcessoFalso("AG concluído\n")
+
+    resultado = executar_cenario(nova_configuracao(tmp_path), iniciador=iniciar)
+
+    assert resultado["status"] == "ok"
+    assert resultado["melhor_fitness"] == pytest.approx(0.93)
+
+
+def test_executar_cenario_aplica_deadline_ao_confirmar_resultados(monkeypatch, tmp_path):
+    def leitura_lenta(*args, **kwargs):
+        time.sleep(0.03)
+        return 0.8
+
+    monkeypatch.setattr(benchmark, "_ler_melhor_fitness", leitura_lenta)
+
+    resultado = executar_cenario(
+        nova_configuracao(tmp_path, timeout_s=0.01),
+        iniciador=lambda comando, **opcoes: ProcessoFalso("AG concluído\n"),
+    )
+
+    assert resultado["status"] == "timeout"
+    assert resultado["duracao_s"] < 0.05
+
+
+class ProcessoQueFalhaDepoisDoMarcador(ProcessoFalso):
+    def __init__(self):
+        self.saida_consumida = threading.Event()
+        super().__init__()
+
+    @property
+    def stdout(self):
+        def linhas():
+            yield "AG concluído\n"
+            self.saida_consumida.set()
+        return linhas()
+
+    @stdout.setter
+    def stdout(self, valor):
+        pass
+
+    def poll(self):
+        self.saida_consumida.wait(timeout=0.5)
+        return 2
+
+
+def test_executar_cenario_rejeita_no_que_cai_apos_marcador_de_conclusao(tmp_path):
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        escrever_resultado_no(resultados, 1, 0.8)
+        (resultados / "melhor_global.json").write_text(
+            json.dumps({"fitness": 0.8}), encoding="utf-8"
+        )
+        return ProcessoQueFalhaDepoisDoMarcador()
+
+    resultado = executar_cenario(
+        nova_configuracao(tmp_path, nos=1),
+        iniciador=iniciar,
+    )
+
+    assert resultado["status"] == "erro"
+    assert "código 2" in resultado["erro"]
+
+
+@pytest.mark.parametrize("fitness", [float("nan"), float("inf"), True])
+def test_executar_cenario_rejeita_fitness_nao_finito_ou_booleano(tmp_path, fitness):
+    def iniciar(comando, **opcoes):
+        resultados = Path(opcoes["env"]["SENSORES_RESULTADOS_DIR"])
+        resultados.mkdir(parents=True, exist_ok=True)
+        escrever_resultado_no(resultados, 1, fitness)
+        (resultados / "melhor_global.json").write_text(
+            json.dumps({"fitness": fitness}), encoding="utf-8"
+        )
+        return ProcessoFalso("AG concluído\n")
+
+    resultado = executar_cenario(
+        nova_configuracao(tmp_path, nos=1), iniciador=iniciar
+    )
+
+    assert resultado["status"] == "erro"
+    assert "fitness inválido" in resultado["erro"]
+
+
+def test_executar_cenario_preserva_diretorio_de_repeticao_existente(tmp_path):
+    diretorio = tmp_path / "nos-1" / "repeticao-01"
+    diretorio.mkdir(parents=True)
+    evidencia = diretorio / "evidencia.txt"
+    evidencia.write_text("não apagar", encoding="utf-8")
+    iniciou = False
+
+    def iniciar(comando, **opcoes):
+        nonlocal iniciou
+        iniciou = True
+        return ProcessoFalso()
+
+    resultado = executar_cenario(
+        nova_configuracao(tmp_path, nos=1), iniciador=iniciar
+    )
+
+    assert resultado["status"] == "erro"
+    assert "já existe" in resultado["erro"]
+    assert evidencia.read_text(encoding="utf-8") == "não apagar"
+    assert not iniciou
 
 
 def test_ler_argumentos_aceita_parametros_do_experimento(tmp_path):
@@ -317,6 +445,23 @@ def test_executar_benchmark_percorre_cenarios_e_gera_artefatos(tmp_path):
     assert (tmp_path / "resumo.csv").exists()
     assert (tmp_path / "resumo.json").exists()
     assert (tmp_path / "desempenho.png").stat().st_size > 0
+
+
+def test_executar_benchmark_recusa_destino_nao_vazio_sem_apagar_evidencias(tmp_path):
+    evidencia = tmp_path / "execucoes-anteriores.csv"
+    evidencia.write_text("dados importantes", encoding="utf-8")
+    argumentos = ler_argumentos(["--nos", "1", "--saida", str(tmp_path)])
+    executou = False
+
+    def executor(configuracao):
+        nonlocal executou
+        executou = True
+
+    with pytest.raises(FileExistsError, match="não está vazio"):
+        executar_benchmark(argumentos, executor=executor)
+
+    assert evidencia.read_text(encoding="utf-8") == "dados importantes"
+    assert not executou
 
 
 def test_gerar_grafico_ignora_grupo_sem_execucao_valida(tmp_path):

@@ -55,12 +55,12 @@ python -m pytest -q
 O benchmark inicia os nós como processos locais, aguarda a eleição, executa o mesmo número de gerações com sementes controladas e encerra todos os processos ao final de cada repetição. Para executar cinco repetições com 1, 2 e 3 nós:
 
 ```bash
-python src/benchmark.py --nos 1,2,3 --repeticoes 5 --geracoes 200 --semente 42 --saida resultados/benchmark
+python src/benchmark.py --nos 1,2,3 --repeticoes 5 --geracoes 200 --semente 42 --saida benchmark_resultados/experimento-01
 ```
 
 As portas começam em 50051. Se elas já estiverem ocupadas, escolha outra faixa com `--porta-base 55051`. O timeout padrão de cada repetição é 120 segundos e pode ser alterado com `--timeout`.
 
-Cada execução fica isolada em `resultados/benchmark/nos-<N>/repeticao-<R>/`, incluindo um log por nó e os resultados produzidos pelo líder. O diretório raiz contém:
+Cada execução fica isolada em `benchmark_resultados/experimento-01/nos-<N>/repeticao-<R>/`, incluindo um log e o resultado final de cada nó. Use um diretório novo para cada experimento: por segurança, o programa recusa uma saída não vazia em vez de apagar evidências anteriores. O diretório raiz contém:
 
 - `execucoes.csv`: duração, fitness, semente, gerações e estado de cada repetição;
 - `resumo.csv` e `resumo.json`: média e desvio padrão por número de nós;
@@ -69,7 +69,7 @@ Cada execução fica isolada em `resultados/benchmark/nos-<N>/repeticao-<R>/`, i
 Para uma verificação rápida antes do experimento completo:
 
 ```bash
-python src/benchmark.py --nos 1 --repeticoes 1 --geracoes 20 --porta-base 55051 --timeout 30 --saida resultados/benchmark-smoke
+python src/benchmark.py --nos 1 --repeticoes 1 --geracoes 20 --porta-base 55051 --timeout 30 --saida benchmark_resultados/smoke
 ```
 
 ### Como interpretar a comparação

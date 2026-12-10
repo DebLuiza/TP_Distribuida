@@ -1,7 +1,9 @@
 import sys
 import threading
+import json
 
-from no import aguardar_lider, ler_argumentos
+import config
+from no import aguardar_lider, ler_argumentos, salvar_resultado_benchmark
 
 
 class BullyControlado:
@@ -48,3 +50,17 @@ def test_flag_aguardar_lider_pode_ser_ativada(monkeypatch):
         ["no.py", "--id", "1", "--port", "50051", "--aguardar-lider"],
     )
     assert ler_argumentos().aguardar_lider
+
+
+def test_salvar_resultado_benchmark_publica_fitness_final_atomicamente(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DIR_RESULTADOS", str(tmp_path))
+
+    caminho = salvar_resultado_benchmark(id_no=3, geracao=19, fitness=0.734)
+
+    assert caminho.name == "benchmark_no_3.json"
+    assert json.loads(caminho.read_text(encoding="utf-8")) == {
+        "id_no": 3,
+        "geracao": 19,
+        "fitness": 0.734,
+    }
+    assert list(tmp_path.glob("*.tmp")) == []

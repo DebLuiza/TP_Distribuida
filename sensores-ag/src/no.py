@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent import futures
 from datetime import datetime
+from pathlib import Path
 
 import grpc
 
@@ -32,6 +33,19 @@ def aguardar_lider(bully, evento_parar, timeout: float) -> bool:
             return False
         evento_parar.wait(min(0.05, restante))
     return False
+
+
+def salvar_resultado_benchmark(id_no: int, geracao: int, fitness: float) -> Path:
+    """Publica atomicamente o melhor resultado final de uma ilha local."""
+    diretorio = Path(config.DIR_RESULTADOS)
+    diretorio.mkdir(parents=True, exist_ok=True)
+    destino = diretorio / f"benchmark_no_{id_no}.json"
+    temporario = diretorio / f"benchmark_no_{id_no}.{os.getpid()}.tmp"
+    dados = {"id_no": id_no, "geracao": geracao, "fitness": fitness}
+    with temporario.open("w", encoding="utf-8") as arquivo:
+        json.dump(dados, arquivo, ensure_ascii=False, indent=2)
+    os.replace(temporario, destino)
+    return destino
 
 
 class Agregador:
@@ -239,10 +253,12 @@ class No:
             self.parar.wait(self.args.atraso)
         self.ag_concluido.set()
         individuo, valor = self.ag.melhor()
-        self.log(f"AG concluído ({self.args.geracoes} gerações); melhor local = {valor:.4f}. "
-                 f"Nó segue ativo (Ctrl+C para sair)")
         if self.bully.sou_lider():
             self.agregador.finalizar()
+        if self.args.aguardar_lider:
+            salvar_resultado_benchmark(self.id_no, self.ag.geracao, valor)
+        self.log(f"AG concluído ({self.args.geracoes} gerações); melhor local = {valor:.4f}. "
+                 f"Nó segue ativo (Ctrl+C para sair)")
 
     def _disparar_migracao(self, geracao):
         """Nunca bloqueia o AG: a migração remota roda em outra thread."""
