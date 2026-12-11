@@ -89,14 +89,32 @@ class Agregador:
         self.finalizado = False
 
     def assumir(self):
-        """Ao virar líder, continua a partir do melhor global já salvo em disco."""
+        """Ao virar líder, continua a partir da réplica local em memória ou disco."""
         with self.trava:
             if os.path.exists(config.ARQ_MELHOR_GLOBAL):
                 with open(config.ARQ_MELHOR_GLOBAL, encoding="utf-8") as f:
                     dados = json.load(f)
                 if self.melhor is None or dados["fitness"] > self.melhor["fitness"]:
                     self.melhor = dados
-                    self._inserir_pool([(dados["individuo"], dados["fitness"])])
+            if self.melhor is not None:
+                self._inserir_pool([(self.melhor["individuo"], self.melhor["fitness"])])
+                self._salvar_json()
+
+    def sincronizar_remoto(self, geracao, individuos):
+        """Atualiza a réplica local do melhor global a partir da resposta do líder."""
+        if not individuos:
+            return
+        with self.trava:
+            self._inserir_pool(individuos)
+            topo_ind, topo_fit = self.pool[0]
+            if self.melhor is None or topo_fit > self.melhor["fitness"]:
+                self.melhor = {
+                    "fitness": topo_fit,
+                    "individuo": topo_ind,
+                    "geracao": geracao,
+                    "timestamp": datetime.now().isoformat(timespec="seconds"),
+                }
+                self._salvar_json()
 
     def _inserir_pool(self, individuos):
         vistos = {tuple(round(x, 6) for x in ind) for ind, _ in self.pool}
@@ -131,8 +149,14 @@ class Agregador:
 
     def _salvar_json(self):
         os.makedirs(config.DIR_RESULTADOS, exist_ok=True)
-        with open(config.ARQ_MELHOR_GLOBAL, "w", encoding="utf-8") as f:
+        temporario = f"{config.ARQ_MELHOR_GLOBAL}.{os.getpid()}.tmp"
+        with open(temporario, "w", encoding="utf-8") as f:
             json.dump(self.melhor, f, indent=2)
+        try:
+            os.replace(temporario, config.ARQ_MELHOR_GLOBAL)
+        except OSError:
+            if os.path.exists(temporario):
+                os.remove(temporario)
 
     def _registrar_historico(self, geracao, melhor_fitness):
         linha = (geracao, f"{melhor_fitness:.6f}")
@@ -346,7 +370,9 @@ class No:
             elif not resposta.individuos:
                 self.log(f"no={lider} não é mais líder; migração descartada")
             else:
-                self.ag.substituir_piores([list(i.genes) for i in resposta.individuos])
+                recebidos = [(list(i.genes), i.fitness) for i in resposta.individuos]
+                self.ag.substituir_piores([ind for ind, _ in recebidos])
+                self.agregador.sincronizar_remoto(resposta.geracao, recebidos)
                 if self.args.aguardar_lider:
                     self._registrar_progresso_benchmark(self.ag.geracao)
                 melhor = max(i.fitness for i in resposta.individuos)
