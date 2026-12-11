@@ -1,5 +1,6 @@
 """Relógio lógico de Lamport e registrador de logs no formato do trabalho."""
 
+from datetime import datetime
 import threading
 
 
@@ -25,7 +26,7 @@ class RelogioLamport:
 
 
 class Registrador:
-    """Imprime eventos como: [no=<id>][lamport=<ts>] <evento>."""
+    """Imprime eventos como: [hh:mm:ss.mmm][no=<id>][lamport=<ts>] <evento>."""
 
     _trava_saida = threading.Lock()
 
@@ -33,8 +34,11 @@ class Registrador:
         self.id_no = id_no
         self.relogio = relogio
 
-    def formatar(self, evento):
-        return f"[no={self.id_no}][lamport={self.relogio.valor}] {evento}"
+    def formatar(self, evento: str, tempo: int | None = None) -> str:
+        if tempo is None:
+            tempo = self.relogio.valor
+        agora = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        return f"[{agora}][no={self.id_no}][lamport={tempo}] {evento}"
 
     def __call__(self, evento):
         linha = self.formatar(evento)

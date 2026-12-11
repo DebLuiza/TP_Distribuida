@@ -1,4 +1,5 @@
 import threading
+import re
 
 from lamport import Registrador, RelogioLamport
 
@@ -38,7 +39,11 @@ def test_thread_safe():
         t.join()
     assert relogio.valor == 8000
 
-
 def test_formato_do_log():
-    relogio = RelogioLamport(7)
-    assert Registrador(3, relogio).formatar("evento") == "[no=3][lamport=7] evento"
+        relogio = RelogioLamport(7)
+        reg = Registrador(2, relogio)
+        saida = reg.formatar("teste")
+        assert re.match(
+            r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]\[no=2\]\[lamport=7\] teste$",
+            saida,
+        )
