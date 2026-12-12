@@ -1,0 +1,306 @@
+% ============================================================
+% Relatório – Entrega 1 – Computação Distribuída (PUC Minas, 2026.2)
+%
+% COMO USAR NO OVERLEAF:
+%  1. Suba este arquivo + a pasta figs/ + sbc-template.sty e sbc.bst
+%     (template oficial da SBC: https://www.sbc.org.br/documentos-da-sbc/).
+%  2. Se o sbc-template.sty estiver na pasta, ele é usado automaticamente.
+%     Caso contrário, o bloco "fallback" abaixo imita o visual da SBC.
+%  3. Procure por [PREENCHER] (texto vermelho) e substitua.
+% ============================================================
+\documentclass[12pt]{article}
+
+\IfFileExists{brazilian.ldf}{\usepackage[brazil]{babel}}{\IfFileExists{portuguese.ldf}{\usepackage[portuguese]{babel}}{}}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\setlist{nosep,leftmargin=1.2em}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+
+\newif\ifsbcoficial
+\IfFileExists{sbc-template.sty}{\sbcoficialtrue}{\sbcoficialfalse}
+\ifsbcoficial
+  \usepackage{sbc-template}
+  
+\else
+  % ---------- fallback que imita o template SBC ----------
+  \usepackage{times}
+  \usepackage[a4paper,left=2.5cm,right=2.5cm,top=2.2cm,bottom=2.2cm]{geometry}
+  \usepackage[font=small,labelfont=bf]{caption}
+  \usepackage{titlesec}
+  \titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+  \titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+  \titlespacing*{\section}{0pt}{7pt}{3pt}
+  \titlespacing*{\subsection}{0pt}{6pt}{2pt}
+  \makeatletter
+  \newcommand{\inst}[1]{$^{#1}$}
+  \newcommand{\email}[1]{\texttt{#1}}
+  \newcommand{\nextinstitute}{\\}
+  \newcommand{\address}[1]{\gdef\sbc@address{#1}}
+  \renewcommand{\author}[1]{\gdef\sbc@author{#1}}
+  \renewcommand{\maketitle}{%
+    \begin{center}
+      {\Large\bfseries \@title\par}\vspace{8pt}
+      {\normalsize\bfseries \sbc@author\par}\vspace{4pt}
+      {\small\itshape \sbc@address\par}
+    \end{center}\vspace{4pt}}
+  \newenvironment{resumo}{\begin{quote}\small\noindent\textbf{Resumo.}}{\end{quote}}
+  \makeatother
+  \pagestyle{empty}
+\fi
+
+\newcommand{\todo}[1]{\textcolor{red}{[PREENCHER: #1]}}
+\newcommand{\code}[1]{{\ttfamily\footnotesize #1}}
+
+\sloppy
+
+\title{Rede de Sensores com Algoritmo Gen\'etico Distribu\'ido:\\
+gRPC, Elei\c{c}\~ao Bully e Rel\'ogios de Lamport}
+
+\author{Alessandra Faria Rodrigues\inst{1}, D\'ebora Luiza de Paula Silva\inst{1}, \\
+        Douglas Nicolas Silva Gomes\inst{1}, Priscila Goulart Carvalho\inst{1}}
+
+\address{\parbox{0.95\textwidth}{\centering\small
+  Instituto de Ci\^encias Exatas e Inform\'atica\\
+  Pontif\'icia Universidade Cat\'olica de Minas Gerais (PUC Minas)\\
+  Belo Horizonte -- MG -- Brasil\\[3pt]
+  \footnotesize\ttfamily
+  \{alessandra.rodrigues.1416939, debora.silva.1499144,\\
+  douglas.gomes.1489655, priscila.carvalho.1047303\}@sga.pucminas.br}}
+
+\begin{document}
+\maketitle
+
+\begin{resumo}
+  Este artigo apresenta um sistema distribuído em Python para otimizar o posicionamento de sensores via algoritmo genético em ilhas. A arquitetura emprega gRPC, eleição de líder (Bully), relógios de Lamport e robusta tolerância a falhas (\textit{heartbeat}, \textit{timeout} e \textit{retry}). Testes locais e em duas máquinas de uma rede local comprovaram a resiliência do sistema frente à queda de nós (líder e comum).
+\end{resumo}
+
+%-------------------------------------------------------------
+\section{O problema}
+%-------------------------------------------------------------
+O trabalho combina um \emph{algoritmo gen\'etico distribu\'ido} (tema 1) com uma \emph{rede de
+sensores com comunica\c{c}\~ao entre n\'os} (tema 4). O problema \'e posicionar $S=10$ sensores, de
+raio de cobertura $R=15$, em uma \'area de $100\times100$ com $40$ pontos de interesse (POIs) fixos
+(semente 42) e uma esta\c{c}\~ao base em $(50,50)$. Um indiv\'iduo \'e o vetor
+$[x_1,y_1,\dots,x_S,y_S]$ (20 genes), e a aptid\~ao a maximizar \'e
+\begin{equation}
+  f = w_1\,\text{cob} - w_2\,\text{ener} - w_3\,\text{sobr},\quad
+  (w_1,w_2,w_3)=(1{,}0;\,0{,}3;\,0{,}2),
+\end{equation}
+em que \emph{cob} \'e a fra\c{c}\~ao de POIs cobertos, \emph{ener} \'e a m\'edia dos quadrados das
+dist\^ancias dos sensores \`a base, normalizada por $50^2$, e \emph{sobr} \'e a fra\c{c}\~ao de
+pares de sensores a menos de $R$ de dist\^ancia.
+
+Na parte distribu\'ida, cada n\'o evolui uma popula\c{c}\~ao independente (modelo de ilhas) e
+troca periodicamente seus melhores indiv\'iduos por meio de um l\'ider; al\'em disso, cada n\'o atua
+como sensor de temperatura e envia leituras ao l\'ider, o que gera o tr\'afego em tempo real que
+justifica os rel\'ogios l\'ogicos.
+
+%-------------------------------------------------------------
+\section{Arquitetura}
+%-------------------------------------------------------------
+Todos os n\'os executam o mesmo programa (\code{no.py}) e s\~ao pares: qualquer um pode ser
+l\'ider. Cada n\'o tem um servidor e um cliente gRPC, o AG local, uma \emph{thread} de sensor, o
+m\'odulo de elei\c{c}\~ao/\emph{heartbeat} e um \emph{agregador}, que s\'o age quando o n\'o \'e
+l\'ider. Os peers s\~ao informados por \code{--peers id:host:porta,...}.
+
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  no/.style={draw,rounded corners=3pt,minimum width=3.4cm,minimum height=1.1cm,align=center,fill=blue!6},
+  lider/.style={no,fill=orange!25,very thick},
+  seta/.style={-{Stealth[length=2.2mm]},thick},
+  rot/.style={font=\scriptsize,inner sep=1.5pt,sloped}
+]
+  \node[lider] (L) at (0,0) {\textbf{N\'o 3 (l\'ider)}\\[-1pt]\scriptsize agregador, pool global};
+  \node[no]    (A) at (-5.2,-3.2) {\textbf{N\'o 1}\\[-1pt]\scriptsize AG + sensor};
+  \node[no]    (B) at (5.2,-3.2)  {\textbf{N\'o 2}\\[-1pt]\scriptsize AG + sensor};
+
+  % dados: n\'o -> l\'ider (cheio); heartbeat: l\'ider -> n\'o (tracejado)
+  \draw[seta,blue!70!black,transform canvas={yshift=1.6mm,xshift=-1.2mm}] (A.north) -- node[rot,above]{\code{EnviarLeitura}, \code{Migrar}} (L.west);
+  \draw[seta,red!70!black,dashed,transform canvas={yshift=-1.6mm,xshift=1.2mm}] (L.west) -- node[rot,below]{\code{Heartbeat}} (A.north);
+  \draw[seta,blue!70!black,transform canvas={yshift=1.6mm,xshift=1.2mm}] (B.north) -- node[rot,above]{\code{EnviarLeitura}, \code{Migrar}} (L.east);
+  \draw[seta,red!70!black,dashed,transform canvas={yshift=-1.6mm,xshift=-1.2mm}] (L.east) -- node[rot,below]{\code{Heartbeat}} (B.north);
+  \draw[seta,green!40!black,<->] (A.east) -- node[above,font=\scriptsize]{\code{Eleicao} / \code{Coordenador}} (B.west);
+\end{tikzpicture}
+\caption{Arquitetura com tr\^es n\'os iguais. As setas indicam quem origina a chamada gRPC
+(a resposta volta pelo mesmo canal). \code{Heartbeat} e \code{Coordenador} partem do l\'ider
+(tracejado); \code{Eleicao} \'e enviada aos n\'os de id maior.}
+\label{fig:arq}
+\end{figure}
+
+\begin{table}[ht]
+\centering\footnotesize
+\begin{tabular}{@{}p{2.9cm}p{5.4cm}p{7.2cm}@{}}
+\toprule
+\textbf{RPC} & \textbf{Requisi\c{c}\~ao $\to$ resposta} & \textbf{Fun\c{c}\~ao} \\
+\midrule
+\code{EnviarLeitura} & \code{Leitura}\{valor\} $\rightarrow$ \code{Ack}\{ok, l\'ider\} & Sensor envia temperatura ao l\'ider; se o destino n\~ao \'e l\'ider, responde \code{ok=false} e indica quem \'e \\
+\code{Heartbeat} & \code{HeartbeatMsg} $\rightarrow$ \code{Ack} & L\'ider avisa que est\'a vivo (a cada 2\,s) \\
+\code{Migrar} & \code{Populacao}\{gera\c{c}\~ao, indiv\'iduos\} $\rightarrow$ \code{Populacao} & N\'o envia seus 5 melhores; l\'ider devolve os 5 melhores globais \\
+\code{Eleicao} & \code{EleicaoMsg} $\rightarrow$ \code{EleicaoResp}\{ok\} & Bully: pergunta a ids maiores se est\~ao vivos \\
+\code{Coordenador} & \code{CoordenadorMsg} $\rightarrow$ \code{Ack} & Vencedor anuncia a lideran\c{c}a \\
+\bottomrule
+\end{tabular}
+\caption{Mensagens gRPC do sistema.}
+\label{tab:msg}
+\end{table}
+
+\textbf{Pap\'eis.} O \emph{l\'ider} mant\'em o \emph{pool} global (20 melhores indiv\'iduos), grava
+\code{melhor\_global.json}, \code{historico.csv} e \code{leituras.log}; os demais n\'os apenas
+evoluem sua ilha, enviam leituras e migram. Se o l\'ider cair, o novo retoma do
+\code{melhor\_global.json} salvo em disco.
+
+\textbf{AG de cada ilha.} Popula\c{c}\~ao de 50, torneio de tamanho 3, cruzamento aritm\'etico
+(taxa 0,8), muta\c{c}\~ao gaussiana ($\sigma=5$, probabilidade 0,05 por gene), elitismo de 2 e 200
+gera\c{c}\~oes. A cada 10 gera\c{c}\~oes ocorre a \textbf{migra\c{c}\~ao}: os 5 melhores v\~ao ao
+l\'ider e os 5 piores da ilha s\~ao substitu\'idos pelos 5 melhores globais, em outra
+\emph{thread}, para que uma falha de rede n\~ao pare a evolu\c{c}\~ao.
+
+%-------------------------------------------------------------
+\section{Implementa\c{c}\~ao dos requisitos}
+%-------------------------------------------------------------
+\subsection{RPC com gRPC}
+Usamos o gRP, com a interface em \code{sensores.proto}. Todo envio passa por
+\code{ClienteNos.chamar}, que aplica \emph{timeout} de 2\,s e at\'e 3 retentativas com
+\emph{backoff} exponencial (0,5, 1 e 2\,s); esgotadas as tentativas, o peer \'e marcado como
+\textbf{suspeito} (Se\c{c}\~ao~\ref{sec:falhas}).
+
+\subsection{Rel\'ogio l\'ogico de Lamport}
+A classe \code{RelogioLamport} mant\'em um contador $C$ protegido por \emph{lock}, seguindo
+: $C \leftarrow C+1$ antes de cada envio (a mensagem leva $C$ em \code{ts\_lamport}) e
+$C \leftarrow \max(C,t)+1$ ao receber um timestamp $t$. Todo log segue o formato
+\code{[no=<id>][lamport=<ts>] <evento>}, e o l\'ider ordena as leituras por
+$(\text{ts\_lamport},\text{id\_no})$ antes de grav\'a-las em \code{leituras.log}.
+
+\subsection{Elei\c{c}\~ao de l\'ider (Bully) e detec\c{c}\~ao de falhas}
+A classe \code{Bully} elege sempre o maior \emph{id} vivo: o n\'o envia \code{Eleicao}
+aos \emph{ids} maiores e, se ningu\'em responde em 2\,s, assume a lideran\c{c}a e envia
+\code{Coordenador} a todos; caso contr\'ario, aguarda o an\'uncio por at\'e 6\,s. O l\'ider envia
+\code{Heartbeat} a cada 2\,s, e um seguidor que fica 6\,s sem receb\^e-lo inicia nova elei\c{c}\~ao.
+
+%-------------------------------------------------------------
+\section{Resultados e testes de falha}
+\label{sec:falhas}
+%-------------------------------------------------------------
+Os testes foram feitos em duas etapas: com 3 processos em \code{127.0.0.1} (portas 50051--50053)
+e, depois, com 3 n\'os em dois computadores na mesma rede local: os n\'os 1 e 2 na m\'aquina A
+(\code{192.168.18.23}) e o n\'o 3 na m\'aquina B (\code{192.168.18.4}), com os endere\c{c}os reais em
+\code{--peers id:host:porta} e a porta liberada no \emph{firewall} do Windows das duas m\'aquinas.
+
+\textbf{Teste local (3 processos).}
+
+\textbf{Elei\c{c}\~ao inicial.} Com os tr\^es n\'os ativos, o n\'o 3 (maior id) iniciou a
+elei\c{c}\~ao sem ids maiores para consultar e anunciou-se coordenador, passando a receber
+migra\c{c}\~oes e leituras dos outros n\'os.
+
+\textbf{Queda do l\'ider.} O n\'o 3 foi encerrado com Ctrl+C. No n\'o 2, a leitura seguinte
+falhou com \code{UNAVAILABLE} nas 4 tentativas (backoff de 0,5, 1 e 2\,s), o n\'o 3 foi marcado
+como suspeito e o n\'o 2 iniciou elei\c{c}\~ao e assumiu a lideran\c{c}a. O AG seguiu sem
+interrup\c{c}\~ao.
+
+\textbf{Queda de um n\'o comum.} Com o n\'o 2 como l\'ider, o n\'o 1 foi encerrado. O l\'ider
+falhou nos \code{Heartbeat} enviados ao n\'o 1, marcou-o como suspeito e o removeu da lista de
+ativos, sem nova elei\c{c}\~ao. Se o n\'o voltar a responder, \'e reinclu\'ido automaticamente.
+
+\textbf{Teste em duas máquinas (nós 1 e 2 em \texttt{192.168.18.23},
+nó 3 em \texttt{192.168.18.4}).}
+
+\textbf{Eleição inicial.} O nó 1 enviou \texttt{Eleicao} aos nós 2 e 3 e
+recebeu OK do nó 3, que, sem ids maiores para consultar, assumiu a liderança.
+Os nós 1 e 2, na outra máquina, receberam o \texttt{Coordenador} e passaram
+a enviar leituras e migrações ao nó 3. Na geração 10, com fitness local de
+0,6155 e 0,6088, os dois receberam do líder indivíduos globais com fitness
+de até 0,8044. O relógio do nó 2, iniciado depois, saltou de 0 para 697 ao
+receber as primeiras mensagens, conforme a regra $C \leftarrow \max(C,t)+1$.
+
+\textbf{Queda de um nó comum.} O nó 1 foi encerrado com Ctrl+C. O líder,
+na máquina B, falhou nos \texttt{Heartbeat} enviados ao nó 1 (retentativas
+após 0,5, 1 e 2\,s), marcou-o como suspeito e o removeu da lista de ativos,
+sem nova eleição; as leituras do nó 2 continuaram chegando normalmente.
+
+\textbf{Queda do líder.} Em seguida, o nó 3 foi encerrado. No nó 2, as
+leituras para o nó 3 falharam com \texttt{UNAVAILABLE} e, antes do fim das
+retentativas, o detector acusou três \textit{heartbeats} perdidos (6\,s).
+O nó 2 enviou \texttt{Eleicao} ao nó 3, não obteve resposta e assumiu a
+liderança; os anúncios \texttt{Coordenador} aos nós 1 e 3 falharam, e ambos
+foram marcados como suspeitos.
+
+\textbf{Qualidade da solu\c{c}\~ao (teste local).} O melhor indiv\'iduo global (gera\c{c}\~ao 200)
+tem fitness $0{,}8294$, com 38 dos 40 POIs cobertos (95\%), energia 0,402 e nenhuma
+sobreposi\c{c}\~ao (Figura~\ref{fig:sol}); o c\'alculo confere:
+$0{,}95-0{,}3\cdot0{,}402-0{,}2\cdot0=0{,}8294$. O fitness global subiu de $0{,}673$ na
+gera\c{c}\~ao 10 para cerca de $0{,}83$ ao final (Figura~\ref{fig:conv}).
+
+\begin{figure}[ht]
+\centering
+\begin{minipage}[t]{0.31\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{figs/solucao.png}
+  \caption{Melhor solu\c{c}\~ao global.}
+  \label{fig:sol}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.51\textwidth}
+  \centering
+  \vspace{0.3cm}
+  \includegraphics[width=\linewidth]{figs/convergencia.png}
+  \caption{Converg\^encia do fitness (1\textsuperscript{a} ocorr\^encia de cada gera\c{c}\~ao em \code{historico.csv}).}
+  \label{fig:conv}
+\end{minipage}
+\end{figure}
+
+%-------------------------------------------------------------
+\section{Desafios e problemas encontrados}
+%-------------------------------------------------------------
+
+  Tr\^es problemas se destacaram: a migra\c{c}\~ao, cujo \emph{retry} pode passar de 7\,s, precisou
+rodar em outra \emph{thread} para n\~ao bloquear o AG; o \code{melhor\_global.json} fica no disco do
+l\'ider anterior, e o novo l\'ider, em outra m\'aquina, n\~ao o tem; e o \code{historico.csv}
+repete gera\c{c}\~oes (uma linha por migra\c{c}\~ao), por isso o gr\'afico usa a primeira ocorr\^encia.
+\end{itemize}
+
+%-------------------------------------------------------------
+\section{Papel de cada integrante}
+%-------------------------------------------------------------
+\begin{itemize}
+  \item \textbf{Alessandra Faria Rodrigues}: executou os testes locais (eleição inicial, queda do líder e queda de nó comum) registrando esses resultados em \texttt{evidencias/Ale}, realizou a criação dos diagramas de arquitetura, e redigiu o relatório. 
+\item \textbf{Débora Luiza de Paula Silva}: definição do problema e
+arquitetura. Escolheu a combinação dos temas (rede de sensores + AG),
+definiu o problema de otimização e a função de \textit{fitness},
+especificou a arquitetura (contrato gRPC, eleição Bully, relógio de
+Lamport, \textit{timeout}/\textit{retry} e migração em ilhas) e auxiliou
+na implementação do código.
+\item \textbf{Douglas Nicolas Silva Gomes}: executou testes locais com
+três nós, validando a comunicação, os \textit{logs} de Lamport, as leituras
+e migrações, a eleição e os \textit{heartbeats}; acompanhou o AG e o
+\textit{fitness} global; testou a queda do líder e de um nó comum; e
+registrou os resultados em \texttt{evidencias/Dom}.
+\item \textbf{Priscila Goulart Carvalho}: testes em rede e tolerância a
+falhas. Preparou e executou o teste em duas máquinas da mesma rede local
+(nós 1 e 2 em \texttt{192.168.18.23} e nó 3 em \texttt{192.168.18.4}),
+incluindo a liberação da porta no \textit{firewall} do Windows e a
+verificação de conectividade entre as máquinas; conduziu os testes de
+eleição inicial, queda de nó comum e queda do líder; registrou as
+evidências em \texttt{evidencias/Priscila} no repositório; e redigiu a
+Seção~4 do relatório com esses resultados.
+\end{itemize}
+
+%--
+%\begin{thebibliography}{9}\footnotesize
+%\bibitem{lamport} Lamport, L. (1978). Time, clocks, and the ordering of events in a distributed
+%system. \emph{Communications of the ACM}, 21(7):558--565.
+%\bibitem{bully} Garcia-Molina, H. (1982). Elections in a distributed computing system.
+%\emph{IEEE Transactions on Computers}, C-31(1):48--59.
+%\bibitem{grpc} gRPC Authors. gRPC: a high performance, open source universal RPC framework.
+%\url{https://grpc.io/}.
+%\end{thebibliography}
+%--
+\end{document}
